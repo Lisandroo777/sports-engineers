@@ -1,7 +1,8 @@
 {
   "git": {
     "deploymentEnabled": {
-      "deepside-nba-coordinator-20261227": false
+      "deepside-nba-coordinator-20261227": false,
+      "deepside-nba-website-bridge-20261228": false
     }
   }
 }
