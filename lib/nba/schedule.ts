@@ -1,14 +1,35 @@
-import { espnNBASiteFetch } from './client';
+import { espnNBASiteFetch, type NBAESPNCollector } from './client';
 import type { NBAGame, NBATeam } from './types';
 
 interface RawTeam { id: string; displayName: string; name?: string; abbreviation: string; logo?: string; }
 interface RawCompetitor { homeAway: 'home' | 'away'; team: RawTeam; score?: string; }
+interface RawStatus { type?: { name?: string; state?: string; completed?: boolean }; }
 interface RawEvent {
   id: string;
   date: string;
   season?: { year?: number; type?: number; name?: string };
   week?: { number?: number; text?: string };
-  competitions: Array<{ competitors: RawCompetitor[]; status?: { type?: { completed?: boolean } } }>;
+  status?: RawStatus;
+  competitions: Array<{ competitors: RawCompetitor[]; status?: RawStatus }>;
+}
+
+export type NBAScheduleStatus = 'SCHEDULED' | 'NOT_SCHEDULED' | 'UNKNOWN';
+
+export function normalizeNBAScheduleStatuses(data: { events?: RawEvent[] }): Map<string, NBAScheduleStatus> {
+  const statuses = new Map<string, NBAScheduleStatus>();
+  for (const event of data.events ?? []) {
+    const sources = [event.status?.type, event.competitions?.[0]?.status?.type].filter(source => source != null);
+    const normalized = sources.map<NBAScheduleStatus>(source => {
+      if (!source.name || !['pre', 'in', 'post'].includes(source.state ?? '') || typeof source.completed !== 'boolean') return 'UNKNOWN';
+      if (source.name === 'STATUS_SCHEDULED' && source.state === 'pre' && source.completed === false) return 'SCHEDULED';
+      if (source.completed || source.state === 'in' || source.state === 'post'
+        || ['STATUS_CANCELED', 'STATUS_CANCELLED', 'STATUS_POSTPONED'].includes(source.name)) return 'NOT_SCHEDULED';
+      return 'UNKNOWN';
+    });
+    const status = normalized.length && normalized.every(item => item === normalized[0]) ? normalized[0] : 'UNKNOWN';
+    statuses.set(event.id, statuses.has(event.id) ? 'UNKNOWN' : status);
+  }
+  return statuses;
 }
 
 function seasonPhase(event: RawEvent): NonNullable<NBAGame['phase']> {
@@ -24,8 +45,17 @@ function normalizeTeam(team: RawTeam): NBATeam {
   return { id: Number(team.id), name: team.name ?? team.displayName, displayName: team.displayName, abbreviation: team.abbreviation, logoUrl: team.logo ?? null };
 }
 
-export async function getNBASchedule(date?: string): Promise<NBAGame[]> {
-  const data = await espnNBASiteFetch<{ events?: RawEvent[] }>('scoreboard', date ? { dates: date.replace(/-/g, '') } : {}, 300);
+export async function getNBASchedule(date?: string, collector?: NBAESPNCollector,
+  onStatuses?: (statuses: Map<string, NBAScheduleStatus>) => void): Promise<NBAGame[]> {
+  const params: Record<string, string> = date ? { dates: date.replace(/-/g, '') } : {};
+  const revalidate = onStatuses ? 0 : 300;
+  const data = collector ? await espnNBASiteFetch<{ events?: RawEvent[] }>('scoreboard', params, revalidate, collector)
+    : await espnNBASiteFetch<{ events?: RawEvent[] }>('scoreboard', params, revalidate);
+  if (onStatuses) onStatuses(normalizeNBAScheduleStatuses(data));
+  return normalizeNBASchedule(data);
+}
+
+export function normalizeNBASchedule(data: { events?: RawEvent[] }): NBAGame[] {
   return (data.events ?? []).map((event) => {
     const competition = event.competitions?.[0];
     const home = competition?.competitors?.find((team) => team.homeAway === 'home');

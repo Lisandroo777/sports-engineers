@@ -55,6 +55,7 @@ export default async function ResearchDetailPage({ params, searchParams }: Resea
   if (id.startsWith('live-')) {
     const playerId = Number(id.slice(5));
     if (!playerId) notFound();
+    let prop: PropResearchItem;
     try {
       const [player, logs, games] = await Promise.all([getMLBPlayer(playerId), getPlayerGameLogs(playerId, new Date().getUTCFullYear()), getMLBSchedule(slateDate)]);
       const team = player.currentTeam;
@@ -85,7 +86,7 @@ export default async function ResearchDetailPage({ params, searchParams }: Resea
       } : undefined;
 
       const statMarket: OddsMarketKey = chosenProp?.marketKey ?? 'batter_hits';
-      const prop: PropResearchItem = {
+      prop = {
         id, isLive: true, hasSportsbookLine: Boolean(chosenProp), sport: 'MLB', player: player.name, playerId: player.id, playerImageUrl: player.playerImageUrl ?? undefined,
         team: team?.name ?? 'Data unavailable', teamId: team?.id, opponent: matchup ? (isAway ? matchup.homeTeam.name : matchup.awayTeam.name) : 'Data unavailable', homeAway: isAway ? 'Away' : 'Home',
         propType: chosenProp?.marketLabel ?? (matchup ? 'Hits' : 'Data unavailable'),
@@ -106,8 +107,8 @@ export default async function ResearchDetailPage({ params, searchParams }: Resea
         splits: { home: 'Data unavailable', away: 'Data unavailable', similarOpponents: 'Data unavailable', recent5: 'Data unavailable', recent10: 'Data unavailable' }, matchup: { opponentDefensiveRanking: 'Data unavailable', opponentAllowedAverage: 'Data unavailable', paceEnvironment: 'Data unavailable', difficulty: 'Data unavailable', recentHistory: 'Data unavailable' }, researchFactors: [], aiAnalysis: { summary: 'Data unavailable', risks: 'Data unavailable', lean: 'Data unavailable' },
         stadium: matchup?.venue ? { name: matchup.venue.stadiumName, city: `${matchup.venue.city}, ${matchup.venue.state}`, parkFactor: 'Data unavailable' } : undefined,
       };
-      return <ResearchDetailClient prop={prop} />;
     } catch { notFound(); }
+    return <ResearchDetailClient prop={prop} />;
   }
   const prop = getPropById(id);
 

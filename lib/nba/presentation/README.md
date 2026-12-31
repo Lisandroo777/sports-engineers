@@ -1,8 +1,12 @@
 # NBA Pick Presentation Contract
 
-This namespace is a standalone presentation adapter. It consumes upstream candidate values and an authoritative six-tier decision; it does not classify, qualify, price, or rank picks.
+This namespace consumes upstream candidate values and a six-tier decision. It does not compute model tiers, prices, or rankings. It enforces publication authorization independently of supplied tier labels.
 
-`buildPickPresentation` copies player-prop or game-line identity, tier reasons and requirements, sportsbook quote fields, supplied probability/EV/scores, season-phase context, and evidence references. Null values stay null. Missing odds are exposed as `pricing.state: 'UNPRICED'`; missing tier decisions or research evidence are displayed as `RESEARCH_ONLY`. A source `PASS` remains `PASS`. These display states do not replace or mutate the source tier decision.
+`buildPickPresentation` copies identity, source tier decisions, quotes, season context, and evidence without mutating its input. Publication requires explicit `publicationEligibility` metadata matching the reviewed model authorization in `lib/nba/publication.ts`, including probability and EV validation with review evidence references. Unknown models and missing metadata fail closed. No production NBA model is currently authorized; V1 and game-line V1 are unvalidated, and V2 remains research-only without changes to its frozen sources.
+
+Unauthorized candidates have disposition `RESEARCH_ONLY`, null approved probability/EV metrics, and explicitly named `researchEstimates.unvalidatedProbability`, `unvalidatedModelProbability`, and `unvalidatedEvPercent`. These estimates remain diagnostics, never qualification evidence. Source tier decisions are retained for audit but do not grant publication, and unauthorized tier badges are hidden by the cards. Authorized candidates also need finite probability/EV metrics; NUKE additionally requires score exactly 100 and valid NBA American odds of -600 or better.
+
+Missing odds remain `pricing.state: 'UNPRICED'`. Missing tier decisions or evidence produce `RESEARCH_ONLY`. An authorized source `PASS` remains `PASS`. Cards additionally require current verified pricing and a verified supported season phase. Final NBA selection and client-result filtering independently reject unauthorized rows, including stored or spoofed tiers. Positive UI tests use an explicitly reviewed test-only model registration; they do not authorize a production model.
 
 Game-line markets are `MONEYLINE`, `SPREAD`, `TOTAL`, and `TEAM_TOTAL`. Their support here describes card shape only; it does not claim that any upstream model or data source can produce a market.
 

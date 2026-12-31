@@ -63,6 +63,7 @@ export function computeAlternateLineOptimizer(
     const bestBookProp = props.find((prop) => (side === 'over' ? prop.overOdds : prop.underOdds) === bestOddsValue);
     const breakEvenProbability = americanToImpliedProbability(bestOddsValue);
     const edgePercent = trueProbability != null ? expectedValuePercent(trueProbability, bestOddsValue) : null;
+    const roundedEdge = edgePercent != null ? Number(edgePercent.toFixed(1)) : null;
 
     options.push({
       line,
@@ -71,7 +72,7 @@ export function computeAlternateLineOptimizer(
       bestOdds: bestOddsValue,
       trueProbability: trueProbability != null ? Number((trueProbability * 100).toFixed(1)) : null,
       breakEvenProbability: breakEvenProbability != null ? Number((breakEvenProbability * 100).toFixed(1)) : null,
-      edgePercent: edgePercent != null ? Number(edgePercent.toFixed(1)) : null,
+      edgePercent: roundedEdge === 0 ? 0 : roundedEdge,
       band: bandFor(edgePercent, trueProbability),
     });
   }

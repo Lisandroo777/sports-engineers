@@ -37,6 +37,7 @@ export const NBA_V2_PARAMETERS = Object.freeze({
   minutesShrinkageGames: 3,
   unstableRoleShift: 0.2,
   minimumMinutes: 5,
+  probabilityCalibrationBlend: 0.75,
 });
 
 const usable = (rows: NBAV2Observation[], before: number) => rows
@@ -85,7 +86,9 @@ export function projectNBAEarlySeason(input: NBAV2Input): NBAV2Projection {
   const priorMean = mean(prior.map(row => row.value));
   const scale = priorMean > 0 ? expectedStat / priorMean : 1;
   const scenarios = prior.map(row => expectedStat + Math.sqrt(multiplier) * (row.value - priorMean) * scale);
-  const overProbability = (scenarios.filter(value => value > input.line).length + 0.5) / (scenarios.length + 1);
+  const rawOverProbability = (scenarios.filter(value => value > input.line).length + 0.5) / (scenarios.length + 1);
+  const overProbability = rawOverProbability * (1 - NBA_V2_PARAMETERS.probabilityCalibrationBlend)
+    + 0.5 * NBA_V2_PARAMETERS.probabilityCalibrationBlend;
   return { modelVersion: NBA_V2_MODEL_VERSION, status: 'AVAILABLE', ...labels, currentSeasonWeight: rateWeight,
     expectedMinutes, expectedStat, standardDeviation, overProbability: Math.min(0.99, Math.max(0.01, overProbability)),
     roleShift, uncertaintyMultiplier: multiplier, reasons };

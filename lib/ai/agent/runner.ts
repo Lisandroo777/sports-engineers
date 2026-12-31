@@ -1,3 +1,4 @@
+import { isNBAPublicationEligible, nbaPublicationEligibility } from '../../nba/publication';
 import { applyRequestScope, createAgentContext, executeTool, hasNFLRequestedMarketCoverage, prepareNFLRequestScope, selectRankedCandidates, TOOL_DEFINITIONS, MAX_RESULTS_CEILING } from './tools';
 import { getClosestMisses } from './session';
 import { getResearchSession } from './sessionStore';
@@ -17,7 +18,10 @@ import { saveResearchSession } from './sessionStore';
 import { interpretWithLanguageModel, needsModelInterpretation } from '../../../communication/modelInterpretation';
 import { classifyNBAMarketIntent, unsupportedNBAGameLineNotice } from '../../nba/prediction/marketIntent';
 import { runNBAFinderDeepSearch } from '../../finder/nbaEngine';
-import { getOddsEvents, withAutomaticOddsRefresh } from '../../odds/client';
+import { estimatedPaidCredits, getOddsEvents, getOddsEventsForSport, OddsRefreshNotAuthorizedError, withAutomaticOddsRefresh, withCachedOddsOnly, withOneRunPaidRefresh } from '../../odds/client';
+import { approvedNBAResearchGameIds } from '../../nba/approvedResearchGameIds';
+import { OddsBudgetGuardError } from '../../odds/budget';
+import { getOddsRefreshLimits } from '../../odds/autoRefreshLedger';
 import { getMLBSchedule } from '../../mlb/schedule';
 import { researchMLBGameMarkets } from '../../mlb/gameMarkets';
 import { matchOddsEvent } from '../../odds/match';
@@ -26,22 +30,111 @@ import { nbaFinderCandidateToGeneric } from './tools';
 import { buildResearchSessionFromCandidates } from './session';
 import { classifyGameRecommendation, isGameRecommendation } from '../../nba/prediction/gameLines/recommendations';
 import { selectNBAMixedRecommendations } from '../../nba/prediction/gameLines/selection';
-import { NBA_V2_VALIDATION } from '../../nba/prediction/v2/validation';
-import { buildNBAV2Diagnostics } from '../../nba/prediction/v2/diagnostics';
+import { NBA_V2_RESEARCH_READINESS as NBA_V2_VALIDATION } from '../../nba/prediction/v2/researchReadiness';
+import { NBA_V2_DIAGNOSTIC_LABEL } from '../../nba/prediction/v2/diagnostics.ts';
+import { buildNBAV2ResearchDiagnostics as buildNBAV2Diagnostics, type NBAV2ResearchDiagnostic as NBAV2Diagnostic } from '../../nba/prediction/v2/researchDiagnostics';
+import type { PriceFreshness } from '../eliteResearchFilter';
+import { getNBAPlayerGameLogs } from '../../nba/stats';
+import { searchNBAPlayers } from '../../nba/players';
+import { getNBAHistoricalValue } from '../../nba/market';
+import { NBA_V2_MODEL_VERSION } from '../../nba/prediction/v2/earlySeason';
+import { projectNBAResearchEarlySeason as projectNBAEarlySeason } from '../../nba/prediction/v2/researchProjection';
+import type { NBAV2Observation } from '../../nba/prediction/v2/earlySeason';
 import { detectSport } from '../sportResearchAdapters';
-import { buildNBAResearchPresentation, unclassifiedNBAPropResearch } from '../../nba/prediction/gameLines/presentationBridge';
+import { buildNBAResearchPresentation, loadNBAEvidenceMatchups, unclassifiedNBAPropResearch } from '../../nba/prediction/gameLines/presentationBridge';
 import { loadCachedNBAEventResearch } from '../../nba/prediction/gameLines/cachedEventResearch';
-import { requestedNBATeams, matchesNBATeams } from '../../nba/prediction/gameLines/requestScope';
-import { getNBASchedule } from '../../nba/schedule';
-import { DEFAULT_NBA_RESEARCH_FILTER, nbaFilterRankingQuery, nbaMarketAvailability, NBA_RESEARCH_MARKETS, type NBAResearchFilter } from '../../nba/researchMarkets';
+import { requestedNBATeams, matchesNBARequestScope, parseNBARequestScope } from '../../nba/prediction/gameLines/requestScope';
+import { getNBASchedule, type NBAScheduleStatus } from '../../nba/schedule';
+import { verifyNBAUpcomingGame } from '../../nba/gameEligibility';
+import { DEFAULT_NBA_RESEARCH_FILTER, isAllowedNBAAmericanOdds, nbaFilterRankingQuery, nbaMarketAvailability, NBA_RESEARCH_MARKETS, type NBAResearchFilter } from '../../nba/researchMarkets';
 import { nbaResearchMarketIntent, scopeNBAResearchMarkets } from '../../nba/researchMarketScope';
-import { NBA_VERIFIED_RESEARCH_MARKETS } from '../../nba/prediction/researchReceipt';
+import { NBA_VERIFIED_RESEARCH_MARKETS, loadNBAResearchReceipt, nbaResearchReceiptToProps } from '../../nba/prediction/researchReceipt';
+import { nbaFullSlatePlanToken } from '../../nba/prediction/researchPreflight';
+import { claimNBAResearchRunApproval } from '../../nba/researchRunApproval';
+import { getNBAFullSlateBatchCreditCap, isNBAFullSlateApprovalScope, isNBAFullSlateMarketScope,
+  assertNBAInteractiveAcquisitionOpen } from '../../nba/fullSlateScope';
 import { parseNFLRequestScope } from './nflRequestScope';
 import { isNFLGameResearchPublishable } from '../../nfl/partialCoverage';
 import type { NFLSlateLedger } from '../../nfl/slateLedger';
+import { runV1OnDemand, type V1OnDemandInputs } from '../../nba/prediction/v1OnDemand';
+import { publishV1WebsiteResearchForDiscovery, readV1WebsitePublication, v1WebsiteSessionFromPublication } from '../../nba/prediction/v1WebsiteResearch';
+import { buildSavedNBAResearchPage } from '../../nba/savedResearchSnapshot';
+import { assertV1AcquisitionConsistencyProven } from '../../nba/prediction/v1AcquisitionConsistencyGate';
 
 const CONNECTED_SPORTS = ['mlb', 'nba', 'nfl'] as const;
 type ConnectedSport = typeof CONNECTED_SPORTS[number];
+
+interface NBAFullSlateRequest { event: { id: string; homeTeam: string; awayTeam: string; commenceTime: string }; markets: string[]; key: string; credits: number }
+
+function isFinderEvaluatedReceiptQuote(input: import('../../nba/presentation').PickPresentationInput,
+  candidates: import('../../finder/nbaEngine').NBACandidate[]): boolean {
+  const subject = input.subject;
+  if (subject.kind !== 'PLAYER_PROP' || subject.player.id == null) return false;
+  const playerId = subject.player.id;
+  const line = subject.market.line;
+  const side = subject.market.side;
+  const marketKey = NBA_RESEARCH_MARKETS.find(market => market.id === subject.market.key)?.candidateKey;
+  if (!marketKey) return false;
+  return candidates.some(candidate => candidate.playerMatch === 'MATCHED' && candidate.eliteAnalysis != null
+    && candidate.eventId === subject.gameId && candidate.playerId === playerId
+    && candidate.market === marketKey && candidate.line === line
+    && candidate.side === side && candidate.book === input.sportsbook);
+}
+
+/** Runs approved event requests in per-minute batches; one game's failure never cancels the rest unless the budget guard blocks. */
+export async function acquireNBAFullSlateInBatches(requests: NBAFullSlateRequest[], acquire: (row: NBAFullSlateRequest) => Promise<void>,
+  options: { requestsPerMinute?: number; approvedCredits?: number; sleep?: (ms: number) => Promise<void>; now?: () => number } = {}) {
+  const rateLimit = getOddsRefreshLimits('nba').requestsPerMinute;
+  const perMinute = options.requestsPerMinute ?? rateLimit;
+  if (!Number.isSafeInteger(perMinute) || perMinute < 1 || perMinute > rateLimit) throw new Error('Invalid NBA batch request rate.');
+  const sleep = options.sleep ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)));
+  const now = options.now ?? Date.now;
+  const acquired: string[] = [];
+  const failed: Array<{ eventId: string; matchup: string; reason: string }> = [];
+  const seenEvents = new Set<string>();
+  const seenKeys = new Set<string>();
+  const duplicates: string[] = [];
+  requests = requests.filter(row => {
+    if (seenEvents.has(row.event.id) || seenKeys.has(row.key)) { duplicates.push(row.event.id); return false; }
+    seenEvents.add(row.event.id); seenKeys.add(row.key);
+    return true;
+  });
+  const totalCredits = requests.reduce((sum, row) => sum + row.credits, 0);
+  if (requests.some(row => !Number.isSafeInteger(row.credits) || row.credits < 1 || row.credits > 52)
+    || !Number.isSafeInteger(totalCredits)
+    || (options.approvedCredits != null && (!Number.isSafeInteger(options.approvedCredits)
+      || options.approvedCredits < 0 || totalCredits > options.approvedCredits))) {
+    throw new Error('NBA request plan exceeds its approved credit ceiling or has invalid costs.');
+  }
+  let blocked: string | null = null;
+  let batches = 0;
+  for (let start = 0; start < requests.length && !blocked;) {
+    const batch: NBAFullSlateRequest[] = [];
+    let batchCredits = 0;
+    while (start + batch.length < requests.length && batch.length < perMinute
+      && batchCredits + requests[start + batch.length].credits <= getNBAFullSlateBatchCreditCap()) {
+      const row = requests[start + batch.length];
+      batch.push(row);
+      batchCredits += row.credits;
+    }
+    if (start > 0) await sleep(60_000 - (now() % 60_000) + 1_000);
+    batches += 1;
+    await withOneRunPaidRefresh(async () => {
+      for (const row of batch) {
+        if (blocked) break;
+        try { await acquire(row); acquired.push(row.event.id); }
+        catch (error) {
+          const reason = error instanceof Error ? error.message : 'Quote acquisition failed.';
+          failed.push({ eventId: row.event.id, matchup: `${row.event.awayTeam} at ${row.event.homeTeam}`, reason });
+          if (error instanceof OddsBudgetGuardError || error instanceof OddsRefreshNotAuthorizedError) blocked = reason;
+        }
+      }
+    }, { forceFresh: true, maxRequests: batch.length, maxCredits: batch.reduce((sum, row) => sum + row.credits, 0),
+      allowedRequestKeys: batch.map(row => row.key), sport: 'nba', nbaFullSlate: true });
+    start += batch.length;
+  }
+  return { batches, acquiredEvents: acquired, failedEvents: failed, blockedReason: blocked, duplicatesSkipped: duplicates };
+}
 
 export function crossSportScope(query: string): ConnectedSport[] {
   if (!/\b(?:picks?|plays?|bets?|opportunities)\b/i.test(query)) return [];
@@ -91,7 +184,6 @@ export async function runCrossSportSearch(query: string, date: string, sports: C
       candidatesFound: coverage.reduce((sum, entry) => sum + (typeof entry.candidatesResearched === 'number' ? entry.candidatesResearched : 0), 0) },
   };
 }
-
 const OPENAI_URL = 'https://api.openai.com/v1/responses';
 const DEFAULT_MODEL = 'gpt-4.1';
 /** Enough for slate → candidates → elite → rank, plus recovery, without unbounded looping. */
@@ -101,6 +193,13 @@ export class AIUnavailableError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'AIUnavailableError';
+  }
+}
+
+export class NBAScheduleUnavailableError extends Error {
+  constructor() {
+    super('NBA schedule provider unavailable; current games could not be verified. No sportsbook quotes were requested.');
+    this.name = 'NBAScheduleUnavailableError';
   }
 }
 
@@ -148,7 +247,7 @@ WORKFLOW for a request like "find me the best MLB plays tomorrow":
 4. Explain the outcome using only returned numbers. When citing a specific candidate, use its exact player, market, line, projection, grade, researchScore, signalAgreement, trapRisk, howItLoses and rejectionReasons from the tool result — never approximate or omit a field, and say "unavailable" for any field that is null.
 You may call get_slate first if the user asks about games rather than props, and get_sport_capabilities if a sport's status is unclear.
 
-MAX RESULTS: default and ceiling is ${MAX_RESULTS_CEILING}. It is a maximum, never a quota. If only 3 publishable recommendations exist above the requested quality floor, present 3. Never lower gates or the quality floor to fill slots.
+MAX RESULTS: NBA defaults to and is capped at 25; other sports default to and are capped at ${MAX_RESULTS_CEILING}. This is a maximum, never a quota. If only 3 publishable recommendations exist above the requested quality floor, present 3. Never lower gates or the quality floor to fill slots.
 
 STYLE: The app renders picks, coverage and empty/unavailable states as structured cards, so never restate them in prose. For pick/search requests reply with at most one short sentence. For explanation questions use a short ALL-CAPS heading per section (e.g. WHY THIS PLAY STANDS OUT, RISK) followed by "- " bullets; no paragraph longer than two sentences. Never mention tool names, status codes or internal steps. Cite only numbers returned by tools, and include at least one real failure mode from howItLoses when defending a pick. Never use hype.`;
 
@@ -182,7 +281,15 @@ export interface AgentRefreshApproval {
   maxCredits: number;
   maxGames?: number;
   selectedGameIds?: string[];
+  marketIds?: string[];
+  eventId?: string;
+  refreshMarkets?: string[];
+  planToken?: string;
+  operatorGrantGames?: import('../../nba/operatorGrant').NBAOperatorGrantGame[];
+  operatorGrantEventId?: string;
+  operatorGrantRefreshMarkets?: string[];
 }
+
 
 export interface AgentToolTrace {
   name: string;
@@ -190,11 +297,23 @@ export interface AgentToolTrace {
   summary: Record<string, unknown>;
 }
 
+export class NBAHostedV1CaptureRequiredError extends Error {
+  readonly code = 'NBA_V1_DURABLE_CAPTURE_REQUIRED';
+  constructor() {
+    super('NBA V1 prediction capture is not connected to durable publication.');
+    this.name = 'NBAHostedV1CaptureRequiredError';
+  }
+}
+
 export interface AgentTurnResult {
+  /** Server-only final binding check; never serialized to the client. */
+  verifyNBASnapshot?: () => Promise<void>;
+  nbaV1OnDemand?: ReturnType<typeof runV1OnDemand>;
+  nbaV1Publication?: NonNullable<ResearchSession['nbaV1Publication']>;
   mlbGameMarkets?: Awaited<ReturnType<typeof researchMLBGameMarkets>>;
   nbaPresentation?: ReturnType<typeof buildNBAResearchPresentation>;
   modeledGames?: import('../../nba/prediction/gameLines/recommendations').ModeledGameResearch[];
-  nbaV2Diagnostics?: import('../../nba/prediction/v2/diagnostics').NBAV2Diagnostic[];
+  nbaV2Diagnostics?: import('../../nba/prediction/v2/researchDiagnostics').NBAV2ResearchDiagnostic[];
   reply: string;
   toolTrace: AgentToolTrace[];
   /** Ranked rows the UI can render as cards, taken verbatim from the last successful ranking. */
@@ -229,10 +348,15 @@ export function filterRecommendationResults(results: unknown[], sport?: string, 
     }
     if (isGameRecommendation(result)) {
       if (sport !== 'nba') return [];
+      if (!isAllowedNBAAmericanOdds(result.quote.americanOdds)) return [];
+      if (!isNBAPublicationEligible(nbaPublicationEligibility('NBA_GAME_LINES_V1'))) return [];
       const decision = classifyGameRecommendation(result, now);
       return decision.pickTier === 'PASS' && !includePasses ? [] : [{ ...result, ...decision }];
     }
     const candidate = result as ResearchCandidateRecord;
+    if (sport === 'nba' && !isAllowedNBAAmericanOdds(candidate.odds)) return [];
+    if ((sport === 'nba' || candidate.nbaPrediction != null)
+      && !isNBAPublicationEligible(nbaPublicationEligibility(candidate.nbaPrediction?.modelVersion))) return [];
     if (sport === 'nba' && candidate.retrievedAt != null) {
       const receipt = Date.parse(candidate.retrievedAt);
       if (!Number.isFinite(receipt) || receipt > now.getTime() || now.getTime() - receipt > 3600000) return [];
@@ -283,6 +407,8 @@ function filterPartialNFLResults(results: unknown[], ledger: NFLSlateLedger | un
 
 /** Provider credit/cost data stays server-side (logged there); production clients only get research facts. */
 export function toClientResult(result: AgentTurnResult, production = process.env.NODE_ENV === 'production'): AgentTurnResult {
+  const { verifyNBASnapshot: _verifyNBASnapshot, ...clientResult } = result;
+  result = clientResult;
   if (production && result.meta) result = { ...result, meta: Object.fromEntries(Object.entries(result.meta).filter(([key]) => key !== 'intentDebug')) };
   const partialNFL = result.meta?.sport === 'nfl' && result.meta.researchComplete === false;
   if (partialNFL) result = { ...result,
@@ -417,36 +543,95 @@ function textFrom(output: OpenAIOutputItem[]): string {
   return parts.join('\n').trim();
 }
 
-export async function runAgentTurn(history: AgentTurnMessage[], researchSessionId: string | null = null, refreshApproval: AgentRefreshApproval | null = null, uiContext?: { sport?: 'nfl' | 'nba' | 'mlb'; date?: string; nbaResearchFilter?: NBAResearchFilter }): Promise<AgentTurnResult> {
-  void refreshApproval;
+export async function runAgentTurn(history: AgentTurnMessage[], researchSessionId: string | null = null, refreshApproval: AgentRefreshApproval | null = null, uiContext?: { sport?: 'nfl' | 'nba' | 'mlb'; date?: string; nbaResearchFilter?: NBAResearchFilter }, nbaV1Inputs?: V1OnDemandInputs): Promise<AgentTurnResult> {
   const query = [...history].reverse().find(message => message.role === 'user')?.content ?? '';
+  const historicalRun = query.match(/\bNBA\s+V1\s+HISTORY\s+([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\b/i);
+  if (historicalRun) return withCachedOddsOnly(async () => {
+    const saved = await getResearchSession(historicalRun[1]);
+    if (!saved || saved.sport !== 'nba' || uiContext?.date && saved.date !== uiContext.date) throw new Error('V1_HISTORICAL_SESSION_NOT_FOUND');
+    const snapshot = buildSavedNBAResearchPage(saved, historicalRun[1], saved.date, 1, 20);
+    return { reply: 'Historical retained receipt quotes only. Prices are expired; no original predictions were retained or reconstructed.',
+      toolTrace: [], results: [], closestMisses: [], researchSessionId: historicalRun[1], nbaPresentation: snapshot.nbaPresentation,
+      meta: { sport: 'nba', date: saved.date, status: 'SUCCESS', researchComplete: false,
+        v1Delivery: 'HISTORICAL_RECEIPTS_ONLY_NO_PREDICTIONS', candidatesFound: snapshot.exactTotal,
+        historicalReceiptCount: snapshot.exactTotal, validatedRecommendationCount: 0 } };
+  });
+  const v1Run = query.match(/\bNBA\s+V1\s+(?:SYNTHETIC\s+)?RUN\s+([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\b/i);
+  if (v1Run && (detectSport(query) ?? uiContext?.sport) === 'nba') {
+    return withCachedOddsOnly(() => runScopedAgentTurn(history, researchSessionId, null, uiContext, false, nbaV1Inputs, v1Run[1]));
+  }
   const sports = crossSportScope(query);
   if (sports.length) {
     const date = resolveDateFromText(query)?.resolvedDate ?? uiContext?.date ?? todaySlateDate();
     return withAutomaticOddsRefresh(() => runCrossSportSearch(query, date, sports, async sport => {
       const scopedQuery = `${sport.toUpperCase()} ${query.replace(/\b(?:nba|nfl|mlb|baseball|basketball|football)\b/gi, '')}${sport === 'nba' ? ' across all NBA markets' : ''} ${date}`;
       const result = await withAutomaticOddsRefresh(() => runScopedAgentTurn([{ role: 'user', content: scopedQuery }], null, null,
-        { sport, date, ...(sport === 'nba' ? { nbaResearchFilter: DEFAULT_NBA_RESEARCH_FILTER } : {}) }, true), sport === 'nba' ? 'nba' : undefined);
+        { sport, date, ...(sport === 'nba' ? { nbaResearchFilter: DEFAULT_NBA_RESEARCH_FILTER } : {}) }, true, sport === 'nba' ? nbaV1Inputs : undefined), sport === 'nba' ? 'nba' : undefined);
       return toClientResult(result);
     }));
   }
   const resolvedSport = detectSport(query) ?? uiContext?.sport;
-  return withAutomaticOddsRefresh(() => runScopedAgentTurn(history, researchSessionId, null, uiContext), resolvedSport === 'nba' ? 'nba' : undefined);
+  if (refreshApproval?.sport === 'nba') return runScopedAgentTurn(history, researchSessionId, refreshApproval, uiContext, false, nbaV1Inputs);
+  return withAutomaticOddsRefresh(() => runScopedAgentTurn(history, researchSessionId, null, uiContext, false, nbaV1Inputs), resolvedSport === 'nba' ? 'nba' : undefined);
 }
 
-async function runScopedAgentTurn(history: AgentTurnMessage[], researchSessionId: string | null, refreshApproval: AgentRefreshApproval | null, uiContext?: { sport?: 'nfl' | 'nba' | 'mlb'; date?: string; nbaResearchFilter?: NBAResearchFilter }, deterministicMLB = false): Promise<AgentTurnResult> {
+async function runScopedAgentTurn(history: AgentTurnMessage[], researchSessionId: string | null, refreshApproval: AgentRefreshApproval | null, uiContext?: { sport?: 'nfl' | 'nba' | 'mlb'; date?: string; nbaResearchFilter?: NBAResearchFilter }, deterministicMLB = false, nbaV1Inputs?: V1OnDemandInputs, nbaV1RunId?: string): Promise<AgentTurnResult> {
   const apiKey = process.env.OPENAI_API_KEY?.trim();
   const model = process.env.OPENAI_MODEL?.trim() || DEFAULT_MODEL;
 
-  const storedSession = await withResearchStage('session-read', () => getResearchSession(researchSessionId));
+  const savedSession = await withResearchStage('session-read', () => getResearchSession(researchSessionId));
+  const snapshotDiscovery = savedSession?.nbaV1Discovery;
+  let storedSession: ResearchSession | null;
+  try {
+  storedSession = savedSession && snapshotDiscovery?.snapshotOnly
+    ? await withResearchStage('session-read', async () => {
+      const [{ restoreDiscoveredCurrentNBAResearch }, { buildV1SnapshotDelivery }] = await Promise.all([
+        import('../../nba/discoverSavedResearch'), import('../../nba/prediction/v1SnapshotDelivery'),
+      ]);
+      const verified = await buildV1SnapshotDelivery(savedSession, 'BEST', false);
+      const ids = new Set(snapshotDiscovery.candidateIds);
+      if (verified.exclusions.some(row => ids.has(row.candidateId))) throw new Error('V1_SNAPSHOT_SCOPE_INVALIDATED');
+      const restored = await restoreDiscoveredCurrentNBAResearch(savedSession);
+      restored.toolMeta = { ...restored.toolMeta, researchComplete: verified.researchComplete,
+        partialCoverage: !verified.currentCoverageComplete, nbaMarketCoverage: verified.marketCoverage };
+      await verified.verifyCurrent();
+      return restored;
+    }) : savedSession;
+  } catch (error) {
+    const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
+    if (!(cause instanceof Error) || cause.message !== 'V1_FRAMED_SNAPSHOT_REQUIRED' || !savedSession || !snapshotDiscovery) throw error;
+    if (refreshApproval) throw new Error('V1_SNAPSHOT_REFRESH_APPROVAL_UNSUPPORTED');
+    const followup = [...history].reverse().find(message => message.role === 'user')?.content ?? '';
+    if (uiContext?.date && uiContext.date !== savedSession.date) throw new Error('V1_SNAPSHOT_SCOPE_INVALID');
+    if (/\b(?:why|explain|how|risk|compare|comparison)\b/i.test(followup)) return {
+      reply: 'This compact session supports ranking follow-ups, not detailed explanations. No new research was started.',
+      toolTrace: [], results: [], closestMisses: [], researchSessionId,
+      meta: { sport: 'nba', date: savedSession.date, researchComplete: false },
+    };
+    const { buildV1SnapshotRunnerDelivery } = await import('../../nba/prediction/v1SnapshotRunnerDelivery');
+    return buildV1SnapshotRunnerDelivery({ date: savedSession.date, query: followup,
+      filter: uiContext?.nbaResearchFilter ?? DEFAULT_NBA_RESEARCH_FILTER,
+      publications: snapshotDiscovery.publications, saved: savedSession });
+  }
   const context = createAgentContext(storedSession ? structuredClone(storedSession) : null, researchSessionId, refreshApproval);
   const lastUserMessage = [...history].reverse().find((message) => message.role === 'user');
   let query = lastUserMessage?.content ?? '';
+  const hostedSynthetic = /\bNBA\s+V1\s+SYNTHETIC\s+RUN\b/i.test(query);
+  if (nbaV1RunId) query = query.replace(/\bNBA\s+V1\s+(?:SYNTHETIC\s+)?RUN\s+[0-9a-f-]{36}\b/i, '').trim();
   const nbaQuery = (detectSport(query) ?? (requestedNBATeams(query).length ? 'nba' : null) ?? uiContext?.sport ?? storedSession?.sport) === 'nba';
+  const nbaScope = nbaQuery ? parseNBARequestScope(query) : null;
+  if (nbaScope?.clarification) return {
+    reply: nbaScope.clarification, toolTrace: [], results: [], closestMisses: [], researchSessionId,
+    meta: { sport: 'nba', date: uiContext?.date ?? todaySlateDate(), status: 'NO_CANDIDATES', researchComplete: false },
+  };
   const marketFilter = nbaQuery ? uiContext?.nbaResearchFilter ?? DEFAULT_NBA_RESEARCH_FILTER : undefined;
+  if (refreshApproval?.sport === 'nba' && !isNBAFullSlateMarketScope(marketFilter?.marketIds)) {
+    throw new Error('NBA refresh approval does not match the exact full-slate market scope.');
+  }
   const unrestrictedMarketScope = marketFilter != null && marketFilter.marketIds == null
     && (['over', 'under'] as const).every(side => marketFilter.sides.includes(side));
-  if (marketFilter) query = nbaFilterRankingQuery(query, marketFilter);
+  const rankingFilter = nbaQuery ? uiContext?.nbaResearchFilter : undefined;
+  if (rankingFilter) query = nbaFilterRankingQuery(query, rankingFilter);
   const selectedMarketEntries = marketFilter ? NBA_RESEARCH_MARKETS.filter(entry => marketFilter.marketIds == null || marketFilter.marketIds.includes(entry.id)) : [];
   if (marketFilter && !selectedMarketEntries.some(entry => entry.candidateKey != null)) return {
     reply: selectedMarketEntries.length ? 'The selected NBA markets are not connected. No research was performed and no substitute market was used.' : 'No NBA markets selected. No research was performed.',
@@ -460,41 +645,240 @@ async function runScopedAgentTurn(history: AgentTurnMessage[], researchSessionId
   }
   if (nbaMarkets && (nbaMarkets.gameLineMarkets.length || nbaMarkets.playerPropsRequested)) {
     const requestedDate = resolveDateFromText(query)?.resolvedDate ?? uiContext?.date ?? storedSession?.date ?? todaySlateDate();
-    const requestedTeams = requestedNBATeams(query);
+    const savedV1 = storedSession?.sport === 'nba' && storedSession.date === requestedDate ? storedSession.nbaV1Publication : undefined;
+    if (nbaV1RunId || savedV1) {
+      const hosted = await withResearchStage('nba-v1-bundle', () => nbaV1RunId
+        ? publishV1WebsiteResearchForDiscovery(nbaV1RunId, requestedDate, hostedSynthetic) : readV1WebsitePublication(savedV1!.runId));
+      if (!hosted || savedV1 && !nbaV1RunId && (hosted.manifestHash !== savedV1.manifestHash
+        || hosted.candidateHash !== savedV1.candidateHash)) throw new Error('V1_SAVED_PUBLICATION_MISMATCH');
+      if (hosted.slateDate !== requestedDate) throw new Error('V1_RUN_DATE_MISMATCH');
+      if (nbaScope && !matchesNBARequestScope(nbaScope, [hosted.game.home, hosted.game.away])) {
+        return { reply: `This saved run covers ${hosted.game.away} at ${hosted.game.home}, not the requested matchup. A captured run for the requested game is required. No acquisition was started.`,
+          toolTrace: [], results: [], closestMisses: [], researchSessionId,
+          meta: { sport: 'nba', date: requestedDate, status: 'NO_CANDIDATES', researchComplete: false, candidatesFound: 0 } };
+      }
+      if ('format' in hosted) {
+        const { buildV1SnapshotRunnerDelivery } = await import('../../nba/prediction/v1SnapshotRunnerDelivery');
+        return buildV1SnapshotRunnerDelivery({ date: requestedDate, query, filter: marketFilter ?? DEFAULT_NBA_RESEARCH_FILTER,
+          publications: [{ runId: hosted.runId, manifestHash: hosted.manifestHash, candidateHash: hosted.candidateHash,
+            gameId: hosted.game.gameId, eventId: hosted.game.eventId, slateDate: hosted.slateDate, synthetic: false }] });
+      }
+      const session = v1WebsiteSessionFromPublication(hosted, query);
+      session.nbaV1ResearchFilter = marketFilter;
+      const scopeChanged = JSON.stringify(storedSession?.nbaV1ResearchFilter) !== JSON.stringify(marketFilter);
+      const savedId = nbaV1RunId || scopeChanged ? await withResearchStage('session-save', () => saveResearchSession(session)) : researchSessionId;
+      const scoped = marketFilter ? scopeNBAResearchMarkets(session, marketFilter) : session;
+      const presentation = buildNBAResearchPresentation(scoped, query, []);
+      const gameCoverage = hosted.result.nbaGameCoverage?.filter(game => game.gameId === hosted.game.gameId) ?? [];
+      const partialCoverage = gameCoverage.some(game => game.state !== 'RESEARCHED');
+        const synthetic = hosted.synthetic === true;
+        return { reply: synthetic
+          ? 'Synthetic current-publication research is available below. The quote is synthetic; this is not live sportsbook data or a betting recommendation.'
+          : 'Durably captured NBA V1 research is available below. It is unvalidated research, not a betting recommendation.',
+        toolTrace: [{ name: 'run_nba_v1_bundle', status: 'PUBLISHED', summary: { candidates: session.candidates.length } }],
+        results: [], closestMisses: [], researchSessionId: savedId, nbaPresentation: presentation,
+        nbaV1Publication: session.nbaV1Publication,
+        meta: { sport: 'nba', date: hosted.slateDate, status: 'SUCCESS', researchComplete: false,
+          modelVersion: 'NBA_MODEL_V1', validationStatus: 'UNVALIDATED',
+          v1Delivery: synthetic ? 'SYNTHETIC_CURRENT_PUBLICATION' : 'CURRENT_DURABLE_RESEARCH',
+          gamesFound: hosted.result.gamesAnalyzed, gamesScheduled: hosted.result.gamesScheduled,
+          nbaGameCoverage: gameCoverage,
+          candidatesFound: session.candidates.length, researchCandidateCount: presentation.researchRankings.length,
+          validatedRecommendationCount: 0, partialCoverage } };
+    }
+    const requestedTeams = nbaScope?.includedTeams ?? [];
+    const scopedGames = Boolean(requestedTeams.length || nbaScope?.excludedGames.length);
     let nbaSession = storedSession?.sport === 'nba' && storedSession.date === requestedDate && storedSession.modeledGames != null
-      && (nbaMarkets.gameLinesOnly || storedSession.queryIntent === query) && unrestrictedMarketScope ? storedSession : null;
-    if (!nbaSession || /\brefresh\b/i.test(query)) {
-      const gameIds = requestedTeams.length ? (await getNBASchedule(requestedDate).catch(() => []))
-        .filter(game => matchesNBATeams(requestedTeams, [game.homeTeam.displayName, game.awayTeam.displayName])).map(game => game.id) : null;
-      const summary = await withAutomaticOddsRefresh(() => runNBAFinderDeepSearch(requestedDate, { gameLines: true, gameLinesOnly: nbaMarkets.gameLinesOnly,
-        researchMarkets: NBA_VERIFIED_RESEARCH_MARKETS.filter(id => marketFilter?.marketIds == null || marketFilter.marketIds.includes(id)),
-        ...(gameIds ? { validationGameIds: gameIds } : {}) }));
+      && (nbaMarkets.gameLinesOnly || (rankingFilter ? nbaFilterRankingQuery(storedSession.queryIntent, rankingFilter) : storedSession.queryIntent) === query)
+      && unrestrictedMarketScope ? storedSession : null;
+    let acquiredNBAResearch = false;
+    if (!nbaSession || /\brefresh\b/i.test(query) || refreshApproval?.sport === 'nba') {
+      acquiredNBAResearch = true;
+      let approvalStatuses = new Map<string, NBAScheduleStatus>();
+      const requestSchedule = scopedGames || refreshApproval?.sport === 'nba'
+        ? await (refreshApproval?.sport === 'nba'
+          ? getNBASchedule(requestedDate, undefined, statuses => { approvalStatuses = statuses; })
+          : getNBASchedule(requestedDate)).catch(() => {
+          throw new NBAScheduleUnavailableError();
+        }) : [];
+      const excludedGameIds = nbaScope?.excludedGames.length ? requestSchedule.filter(game =>
+        !matchesNBARequestScope({ ...nbaScope, includedTeams: [] }, [game.homeTeam.displayName, game.awayTeam.displayName]))
+        .map(game => game.id) : [];
+      const gameIds = refreshApproval?.sport === 'nba' ? refreshApproval.selectedGameIds!
+        : requestedTeams.length ? requestSchedule.filter(game => matchesNBARequestScope(nbaScope!,
+          [game.homeTeam.displayName, game.awayTeam.displayName])).map(game => game.id) : null;
+      const selectedMarkets = NBA_VERIFIED_RESEARCH_MARKETS.filter(id => marketFilter?.marketIds == null || marketFilter.marketIds.includes(id));
+      let fullSlateAcquisition: Record<string, unknown> | null = null;
+      let approvedResearchEvents: import('../../odds/types').OddsEvent[] | undefined;
+      if (refreshApproval?.sport === 'nba') {
+        // Client confirmation is not authorization; the operator must enable paid full-slate runs server-side.
+        if (process.env.NBA_FULL_SLATE_PAID_RESEARCH !== 'true') throw new Error('Paid full-slate NBA research is disabled on this server; no quotes were requested.');
+        if (refreshApproval.date !== requestedDate || !isNBAFullSlateApprovalScope(refreshApproval)
+          || !isNBAFullSlateMarketScope(marketFilter?.marketIds)
+          || JSON.stringify([...refreshApproval.marketIds].sort()) !== JSON.stringify([...marketFilter!.marketIds!].sort())
+          || !refreshApproval.planToken || !/^[a-f0-9]{64}$/.test(refreshApproval.planToken)) {
+          throw new Error('NBA refresh approval does not match the exact full-slate market scope.');
+        }
+        const approvedMarkets = [...marketFilter!.marketIds!];
+        const approvedGames = requestSchedule.filter(game => refreshApproval.selectedGameIds!.includes(game.id));
+        if (approvedGames.length !== refreshApproval.selectedGameIds.length || approvedGames.some(game => game.completed
+          || !Number.isFinite(Date.parse(game.gameTime)) || Date.parse(game.gameTime) <= Date.now()
+          || approvalStatuses.get(game.id) !== 'SCHEDULED'
+          || nbaScope && !matchesNBARequestScope(nbaScope, [game.homeTeam.displayName, game.awayTeam.displayName]))) {
+          throw new Error('An approved NBA game is no longer eligible or does not match the requested scope; no quotes were requested.');
+        }
+        const { preflightNBAResearch, bindNBAScheduleToOddsEvents } = await import('../../nba/prediction/researchPreflight');
+        const binding = bindNBAScheduleToOddsEvents(approvedGames, await getOddsEventsForSport('basketball_nba'), requestedDate);
+        if (binding.unmatched.length) {
+          throw new Error(`Could not confirm a provider event for ${binding.unmatched.map(game => `${game.awayTeam.displayName} at ${game.homeTeam.displayName}`).join(', ')}; no quotes were requested.`);
+        }
+        const selectedEvents = binding.matched.map(row => row.event);
+        approvedResearchEvents = selectedEvents;
+        const gameIdByEvent = new Map(binding.matched.map(row => [row.event.id, row.game.id]));
+        const freshPlan = await preflightNBAResearch(selectedEvents, approvedMarkets, refreshApproval.maxCredits);
+        if (refreshApproval.operatorGrantEventId != null
+          && (selectedEvents.length !== 1 || selectedEvents[0].id !== refreshApproval.operatorGrantEventId)) {
+          throw new Error('Operator grant event binding changed; no quotes were requested.');
+        }
+        const plannedGames = freshPlan.games.map(game => ({ gameId: gameIdByEvent.get(game.eventId) ?? '', eventId: game.eventId, refreshMarkets: game.refreshMarkets }));
+        if (refreshApproval.operatorGrantGames) {
+          const { canonicalNBAOperatorGames } = await import('../../nba/operatorGrant');
+          if (JSON.stringify(canonicalNBAOperatorGames(plannedGames)) !== JSON.stringify(canonicalNBAOperatorGames(refreshApproval.operatorGrantGames))) {
+            throw new Error('Operator grant full-slate scope changed; no quotes were requested.');
+          }
+        }
+        if (refreshApproval.operatorGrantRefreshMarkets != null
+          && (plannedGames.length !== 1 || JSON.stringify([...plannedGames[0].refreshMarkets].sort())
+            !== JSON.stringify([...refreshApproval.operatorGrantRefreshMarkets].sort()))) {
+          throw new Error('Operator grant market scope changed; no quotes were requested.');
+        }
+        const token = nbaFullSlatePlanToken({ date: requestedDate, estimatedCredits: freshPlan.expectedCredits,
+          markets: approvedMarkets, games: plannedGames });
+        if (!freshPlan.completeWithinBudget || freshPlan.expectedCredits !== refreshApproval.maxCredits
+          || freshPlan.games.length !== approvedGames.length
+          || plannedGames.some(game => !game.gameId)
+          || token !== refreshApproval.planToken) {
+          throw new Error('The saved full-slate plan changed or exceeds its approved credit ceiling; no quotes were requested. Run a fresh preflight and confirm again.');
+        }
+        const { acquireNBAResearchReceipt } = await import('../../nba/prediction/researchAcquisition');
+        const planByEvent = new Map(freshPlan.games.map(game => [game.eventId, game]));
+        const requests = selectedEvents.flatMap(event => {
+          const markets = planByEvent.get(event.id)?.refreshMarkets ?? [];
+          if (!markets.length) return [];
+          const params = { regions: 'us,us2', markets: markets.join(','), oddsFormat: 'american' };
+          const url = new URL(`https://api.the-odds-api.com/v4/sports/basketball_nba/events/${event.id}/odds`);
+          url.searchParams.set('regions', params.regions); url.searchParams.set('markets', params.markets);
+          url.searchParams.set('oddsFormat', 'american');
+          return [{ event, markets, key: url.toString(), credits: estimatedPaidCredits(`/sports/basketball_nba/events/${event.id}/odds`, params) }];
+        });
+        if (requests.reduce((sum, row) => sum + row.credits, 0) !== refreshApproval.maxCredits
+          || requests.some(row => row.credits > 52) || requests.length !== freshPlan.games.filter(game => game.refreshMarkets.length > 0).length) {
+          throw new Error('Full-slate request plan exceeds the approved total, per-event, or game request bound.');
+        }
+        if (requests.length > 0) {
+          assertV1AcquisitionConsistencyProven();
+          await claimNBAResearchRunApproval(refreshApproval.planToken);
+        }
+        const acquisition = await acquireNBAFullSlateInBatches(requests, async row => {
+          await acquireNBAResearchReceipt(row.event, row.markets, async () => {
+            const game = approvedGames.find(entry => entry.id === gameIdByEvent.get(row.event.id));
+            if (!game || !Number.isFinite(Date.parse(game.gameTime)) || Date.parse(game.gameTime) <= Date.now()) {
+              throw new OddsRefreshNotAuthorizedError('NBA scheduled tipoff has passed; stop with no quote request.');
+            }
+            if (!await verifyNBAUpcomingGame(requestedDate, game)) {
+              throw new OddsRefreshNotAuthorizedError('NBA schedule or game status changed; stop with no quote request.');
+            }
+            assertNBAInteractiveAcquisitionOpen(row.event.commenceTime);
+          });
+        }, { approvedCredits: refreshApproval.maxCredits });
+        fullSlateAcquisition = { gamesPlanned: selectedEvents.length, requestsPlanned: requests.length,
+          creditsApproved: requests.reduce((sum, row) => sum + row.credits, 0), ...acquisition };
+      }
+      const missingReceiptEvents = new Set<string>();
+      const runFinder = async () => {
+        const receiptProps = approvedResearchEvents ? {
+          events: approvedResearchEvents,
+          propsByEventId: Object.fromEntries(await Promise.all(approvedResearchEvents.map(async event => {
+            const receipt = await loadNBAResearchReceipt(event.id);
+            if (!receipt) {
+              missingReceiptEvents.add(event.id);
+              return [event.id, []];
+            }
+            return [event.id, nbaResearchReceiptToProps(receipt, { id: event.id, tipoff: event.commenceTime,
+              homeTeam: event.homeTeam, awayTeam: event.awayTeam }, Date.now(), marketFilter)];
+          }))),
+          sourceOrigin: 'LOCALLY_SUPPLIED_RECEIPT' as const,
+        } : undefined;
+        return runNBAFinderDeepSearch(requestedDate, { gameLines: true, gameLinesOnly: nbaMarkets.gameLinesOnly,
+          researchMarkets: selectedMarkets, ...(receiptProps ? { receiptProps } : {}),
+          ...(excludedGameIds.length ? { excludedGameIds } : {}),
+          ...(gameIds ? { validationGameIds: gameIds } : {}) });
+      };
+      const finderSummary = refreshApproval?.sport === 'nba' ? await withCachedOddsOnly(runFinder)
+        : await withAutomaticOddsRefresh(runFinder);
+      const approvedGameIds = approvedResearchEvents ? new Set(gameIds!) : null;
+      const summary = approvedGameIds ? { ...finderSummary,
+        ...(missingReceiptEvents.size ? { partialCoverage: true, researchComplete: false,
+          nbaGameCoverage: finderSummary.nbaGameCoverage?.map(game => game.eventId && missingReceiptEvents.has(game.eventId)
+            ? { ...game, state: 'NOT_FETCHED' as const,
+              reason: 'Purchased or cached receipt unavailable; this game was not researched and no retry was attempted.' } : game) } : {}),
+        nbaCandidates: finderSummary.nbaCandidates.filter(candidate => approvedGameIds.has(candidate.gameId)),
+        gameCandidates: finderSummary.gameCandidates?.filter(candidate => approvedGameIds.has(candidate.gameId)),
+        modeledGames: finderSummary.modeledGames?.filter(game => approvedGameIds.has(game.gameId)),
+      } : finderSummary;
       nbaSession = buildResearchSessionFromCandidates({ sport: 'nba', date: requestedDate, queryIntent: query,
         candidates: summary.nbaCandidates.filter(candidate => candidate.playerMatch === 'MATCHED' && candidate.eliteAnalysis != null).map(nbaFinderCandidateToGeneric),
-        toolMeta: { gamesFound: summary.gamesAnalyzed, gamesScheduled: summary.gamesScheduled, propsFound: summary.propsAnalyzed,
+        toolMeta: { gamesFound: summary.nbaGameCoverage?.filter(game => game.state === 'RESEARCHED').length ?? summary.gamesAnalyzed,
+          gamesScheduled: summary.gamesScheduled, propsFound: summary.propsAnalyzed,
           booksFound: summary.booksAnalyzed, candidatesFound: summary.nbaCandidates.length, cached: summary.fromCache,
           dataFreshnessSeconds: summary.cacheAgeMs == null ? null : summary.cacheAgeMs / 1000, budgetLimited: summary.budgetLimited,
           nbaGameCoverage: summary.nbaGameCoverage, nbaResearchPreflight: summary.nbaResearchPreflight, partialCoverage: summary.partialCoverage === true,
           researchComplete: summary.partialCoverage !== true && (summary.researchComplete ?? !summary.budgetLimited),
-          slateComplete: summary.slateComplete, blockReason: summary.blockReason, oddsSpend: summary.oddsSpend } });
+          slateComplete: summary.slateComplete, blockReason: summary.blockReason, oddsSpend: summary.oddsSpend,
+          ...(fullSlateAcquisition ? { nbaFullSlateAcquisition: fullSlateAcquisition } : {}) } });
       nbaSession.gameCandidates = summary.gameCandidates ?? [];
       nbaSession.modeledGames = summary.modeledGames ?? [];
+      const evaluatedReceiptInputs = summary.nbaCandidates.filter(candidate => candidate.playerMatch === 'MATCHED'
+        && candidate.eliteAnalysis != null);
+      const cachedReceiptInputs = await loadCachedNBAEventResearch(requestedDate, approvedResearchEvents, marketFilter,
+        { includeHistoricalReceiptQuotes: true }).catch(() => []);
       nbaSession.nbaPresentationResearch = [...unclassifiedNBAPropResearch(summary.nbaCandidates),
-        ...await (marketFilter ? loadCachedNBAEventResearch(requestedDate, undefined, marketFilter)
-          : loadCachedNBAEventResearch(requestedDate)).catch(() => [])];
-      researchSessionId = await saveResearchSession(nbaSession);
+        ...cachedReceiptInputs.filter(input => !isFinderEvaluatedReceiptQuote(input, evaluatedReceiptInputs))];
+      if (approvedGameIds) {
+        const approvedResearchIds = new Set([...approvedGameIds, ...approvedResearchEvents!.map(event => event.id)]);
+        nbaSession.nbaPresentationResearch = nbaSession.nbaPresentationResearch.filter(record => approvedResearchIds.has(record.subject.gameId));
+      }
+      const receiptEvents = approvedResearchEvents ? [] : [...new Set(summary.nbaCandidates.map(candidate => candidate.eventId))]
+        .filter(eventId => !summary.nbaGameCoverage?.some(game => game.eventId === eventId)
+          && summary.nbaCandidates.some(candidate => candidate.eventId === eventId)
+          && /^[a-f0-9]{32}$/.test(eventId));
+      if (receiptEvents.length) {
+        const { loadNBAResearchReceipt, nbaResearchSlateDate } = await import('../../nba/prediction/researchReceipt');
+        const receiptBindings = await Promise.all(receiptEvents.map(async eventId => {
+          const receipt = await loadNBAResearchReceipt(eventId).catch(() => null);
+          return receipt ? { id: eventId, homeTeam: receipt.data.home_team, awayTeam: receipt.data.away_team,
+            commenceTime: receipt.data.commence_time } : null;
+        }));
+        const boundEvents = receiptBindings.filter((event): event is NonNullable<typeof event> => event != null
+          && Date.parse(event.commenceTime) > Date.now() && nbaResearchSlateDate(event.commenceTime) === requestedDate);
+        if (boundEvents.length) nbaSession.nbaPresentationResearch = [...nbaSession.nbaPresentationResearch,
+          ...await loadCachedNBAEventResearch(requestedDate, boundEvents, marketFilter ?? undefined,
+            { includeHistoricalReceiptQuotes: true }).catch(() => [])];
+      }
     }
-    if (requestedTeams.length) {
+    const fullNBAResearchSession = nbaSession;
+    if (scopedGames && nbaScope) {
       const gameIds = new Set([
-        ...(nbaSession.modeledGames ?? []).filter(game => matchesNBATeams(requestedTeams, [game.home.name, game.away.name])).map(game => game.gameId),
-        ...(nbaSession.gameCandidates ?? []).filter(game => matchesNBATeams(requestedTeams, [game.home.name, game.away.name])).map(game => game.gameId),
-        ...nbaSession.candidates.filter(record => matchesNBATeams(requestedTeams, [record.team, record.opponent])).map(record => record.gameId),
+        ...approvedNBAResearchGameIds(process.env.VERCEL_ENV === 'preview' && refreshApproval?.sport === 'nba' ? refreshApproval : null),
+        ...(nbaSession.modeledGames ?? []).filter(game => matchesNBARequestScope(nbaScope, [game.home.name, game.away.name])).map(game => game.gameId),
+        ...(nbaSession.gameCandidates ?? []).filter(game => matchesNBARequestScope(nbaScope, [game.home.name, game.away.name])).map(game => game.gameId),
+        ...nbaSession.candidates.filter(record => matchesNBARequestScope(nbaScope, [record.team, record.opponent])).map(record => record.gameId),
       ]);
       nbaSession = { ...nbaSession, candidates: nbaSession.candidates.filter(record => gameIds.has(record.gameId)),
         gameCandidates: nbaSession.gameCandidates?.filter(record => gameIds.has(record.gameId)),
         modeledGames: nbaSession.modeledGames?.filter(record => gameIds.has(record.gameId)),
         nbaPresentationResearch: nbaSession.nbaPresentationResearch?.filter(record => record.subject.kind === 'GAME_LINE'
-          ? matchesNBATeams(requestedTeams, [record.subject.home.name, record.subject.away.name])
+          ? matchesNBARequestScope(nbaScope, [record.subject.home.name, record.subject.away.name])
           : gameIds.has(record.subject.gameId)) };
     }
     if (marketFilter) nbaSession = scopeNBAResearchMarkets(nbaSession, marketFilter);
@@ -503,18 +887,125 @@ async function runScopedAgentTurn(history: AgentTurnMessage[], researchSessionId
       && nbaSession.candidates.every(candidate => (candidate.sampleSize ?? 0) < 8);
     const earlySeasonNote = earlySeasonBlocked ? ` ${[`NBA V1 requires 8 current-season games per player market; all ${nbaSession.candidates.length} evaluated props have fewer.`,
       ...NBA_V2_VALIDATION.reasons].join(' ')}` : '';
-    const v1Unsampled = nbaSession.candidates.filter(candidate => (candidate.sampleSize ?? 0) < 8 && candidate.line != null);
-    const tipoffs = v1Unsampled.length ? new Map((await Promise.race([getNBASchedule(requestedDate).catch(() => []),
+    const verifiedCandidateIds = new Set(results.map(candidate => candidate.candidateId));
+    const v2Candidates = nbaSession.candidates.filter(candidate => candidate.playerId != null
+      && candidate.line != null && candidate.odds != null && candidate.book != null && (candidate.sampleSize ?? 0) < 10
+      && ['points', 'rebounds', 'assists'].includes(candidate.marketKey) && !verifiedCandidateIds.has(candidate.candidateId));
+    const tipoffs = v2Candidates.length ? new Map((await Promise.race([getNBASchedule(requestedDate).catch(() => []),
       new Promise<[]>(resolve => setTimeout(() => resolve([]), 3000))])).map(game => [game.id, game.gameTime])) : new Map<string, string>();
-    const nbaV2Diagnostics = v1Unsampled.length ? await buildNBAV2Diagnostics(v1Unsampled.map(candidate => ({ candidateId: candidate.candidateId,
-      playerId: candidate.playerId ?? null, player: candidate.player, marketKey: String(candidate.marketKey), line: candidate.line!,
-      direction: candidate.direction, odds: candidate.odds ?? null, book: candidate.book ?? null, tipoff: tipoffs.get(candidate.gameId ?? '') ?? null })))
-      .catch(() => []) : [];
+    const candidateDiagnostics = v2Candidates.map(candidate => {
+      const source = nbaSession.candidates.find(entry => entry.candidateId === candidate.candidateId);
+      const role = source?.roleContext as { status?: string; evidence?: string[]; unavailableEvidence?: string[] } | null | undefined;
+      const opponent = source?.opponentContext as { status?: string; availableMetrics?: string[]; unavailableMetrics?: string[]; evidence?: string[] } | null | undefined;
+      const injuryContext = source?.injuryContext as { status?: string } | null | undefined;
+      const injury = source?.nbaInjuryEvidence ?? 'UNKNOWN';
+      return { candidateId: candidate.candidateId,
+        playerId: candidate.playerId ?? null, player: candidate.player, marketKey: String(candidate.marketKey), line: candidate.line!,
+        direction: candidate.direction, odds: candidate.odds ?? null, book: candidate.book ?? null,
+        quoteTimestamp: source?.retrievedAt ?? null,
+        priceFreshness: (source?.priceFreshness ?? 'UNKNOWN') as PriceFreshness, team: candidate.team ?? null, opponent: candidate.opponent ?? null,
+        roleEvidence: role ? [`Observed role: ${role.status ?? 'UNKNOWN'}.`, ...(role.evidence ?? []).slice(0, 3)] : [],
+        injuryEvidence: [`Availability evidence: ${String(injury)}.`, injuryContext?.status ? `Context status: ${injuryContext.status}.` : ''],
+        matchupEvidence: opponent ? [`Opponent evidence: ${opponent.status ?? 'UNKNOWN'}; available metrics: ${(opponent.availableMetrics ?? []).join(', ') || 'none'}.`, ...(opponent.evidence ?? []).slice(0, 3)] : [],
+        missingEvidence: [...(role?.unavailableEvidence ?? []), ...(opponent?.unavailableMetrics ?? []).map(metric => `Opponent metric unavailable: ${metric}.`)].slice(0, 8),
+        tipoff: tipoffs.get(candidate.gameId ?? '') ?? null };
+    });
+    const receiptResearch = (nbaSession.nbaPresentationResearch ?? []).filter(record => record.subject.kind === 'PLAYER_PROP'
+      && record.subject.player.id != null && record.subject.market.line != null && record.americanOdds != null && record.sportsbook
+      && ['player_points', 'player_rebounds', 'player_assists'].includes(record.subject.market.key)
+      && !verifiedCandidateIds.has(record.candidateId)
+      && !candidateDiagnostics.some(candidate => candidate.candidateId === record.candidateId));
+    const receiptSchedule = receiptResearch.length ? getNBASchedule(requestedDate).catch(() => []) : Promise.resolve([]);
+    const receiptPlayerMatches = new Map<string, ReturnType<typeof searchNBAPlayers>>();
+    const receiptPlayerLogs = new Map<number, ReturnType<typeof getNBAPlayerGameLogs>>();
+    const playerMatches = (name: string) => {
+      if (!receiptPlayerMatches.has(name)) receiptPlayerMatches.set(name, searchNBAPlayers(name).catch(() => []));
+      return receiptPlayerMatches.get(name)!;
+    };
+    const playerLogs = (playerId: number) => {
+      if (!receiptPlayerLogs.has(playerId)) receiptPlayerLogs.set(playerId, getNBAPlayerGameLogs(playerId).catch(() => []));
+      return receiptPlayerLogs.get(playerId)!;
+    };
+    const receiptDiagnostics = await Promise.all(receiptResearch.map(async record => {
+      const subject = record.subject;
+      if (subject.kind !== 'PLAYER_PROP' || subject.player.id == null || subject.market.line == null || !record.sportsbook) return null;
+      const matches = await playerMatches(subject.player.name);
+      const exactPlayer = matches.filter(player => player.id === subject.player.id && player.name === subject.player.name
+        && player.team?.displayName === subject.player.team);
+      if (exactPlayer.length !== 1) return null;
+      const schedule = (await receiptSchedule).find(game => game.id === subject.gameId);
+      const tipoff = schedule?.gameTime ?? null;
+      if (!tipoff) return null;
+      const logs = await playerLogs(subject.player.id);
+      const season = new Date(tipoff).getUTCMonth() >= 7 ? new Date(tipoff).getUTCFullYear() + 1 : new Date(tipoff).getUTCFullYear();
+      const v2Markets: Record<string, 'points' | 'rebounds' | 'assists'> = {
+        player_points: 'points', player_rebounds: 'rebounds', player_assists: 'assists',
+      };
+      const market = v2Markets[subject.market.key];
+      if (!market) return null;
+      const toObservation = (log: Awaited<ReturnType<typeof getNBAPlayerGameLogs>>[number]): NBAV2Observation => ({ gameId: log.gameId, date: log.date,
+        minutes: log.stats.minutes ?? null, value: getNBAHistoricalValue(market, log.stats) });
+      const priorLogs = logs.filter(log => log.season === season - 1 && log.phase === 'REGULAR');
+      const currentLogs = logs.filter(log => log.season === season && log.phase === 'REGULAR');
+      const projection = projectNBAEarlySeason({ priorSeason: priorLogs.map(toObservation), currentSeason: currentLogs.map(toObservation),
+        targetTipoff: tipoff, line: subject.market.line });
+      const probability = projection.status === 'AVAILABLE' ? subject.market.side === 'over' ? projection.overProbability : 1 - projection.overProbability! : null;
+      const quoteEvidence = record.researchEvidence?.find(evidence => evidence.category === 'VERIFIED_QUOTE');
+      const historicalText = record.researchEvidence?.find(evidence => evidence.category === 'DESCRIPTIVE_HISTORY')?.detail ?? '';
+      const context = nbaSession.candidates.find(candidate => candidate.playerId === subject.player.id && candidate.marketKey === market);
+      const role = context?.roleContext as { status?: string; evidence?: string[]; unavailableEvidence?: string[] } | null | undefined;
+      const opponent = context?.opponentContext as { status?: string; availableMetrics?: string[]; unavailableMetrics?: string[]; evidence?: string[] } | null | undefined;
+      const quoteAge = quoteEvidence?.observedAt == null ? Number.NaN : Date.now() - Date.parse(quoteEvidence.observedAt);
+      const freshness = !Number.isFinite(quoteAge) || quoteAge < 0 ? 'UNKNOWN'
+        : quoteAge <= 5 * 60000 ? 'LIVE' : quoteAge <= 12 * 60 * 60000 ? 'STALE' : 'EXPIRED';
+      const availability = context?.nbaInjuryEvidence ?? 'UNKNOWN';
+      const freshPrice = quoteEvidence?.observedAt != null && Number.isFinite(quoteAge) && quoteAge >= 0 && quoteAge <= 5 * 60000;
+      const americanOdds = record.americanOdds;
+      const sportsbook = record.sportsbook;
+      if (americanOdds == null || !sportsbook) return null;
+      const hypotheticalEv = probability != null && freshPrice
+        ? (probability * (americanOdds > 0 ? americanOdds / 100 : 100 / -americanOdds) - (1 - probability)) * 100 : null;
+      const projectionReasons = [...projection.reasons, ...NBA_V2_VALIDATION.reasons];
+      const result: NBAV2Diagnostic = {
+        label: NBA_V2_DIAGNOSTIC_LABEL, modelVersion: NBA_V2_MODEL_VERSION, publishable: false, candidateId: record.candidateId,
+        playerId: subject.player.id, player: subject.player.name, market, line: subject.market.line!, side: subject.market.side, odds: americanOdds, book: sportsbook,
+        quoteTimestamp: quoteEvidence?.observedAt ?? null, priceFreshness: freshness, team: exactPlayer[0].team?.displayName ?? null,
+        opponent: schedule ? exactPlayer[0].team?.displayName === schedule.homeTeam.displayName ? schedule.awayTeam.displayName : schedule.homeTeam.displayName : null,
+        expectedMinutes: projection.expectedMinutes, standardDeviation: projection.standardDeviation, roleShift: projection.roleShift,
+        uncertaintyMultiplier: projection.uncertaintyMultiplier, roleEvidence: role ? [`Observed role: ${role.status ?? 'UNKNOWN'}.`, ...(role.evidence ?? []).slice(0, 3)] : [],
+        injuryEvidence: [`Availability evidence: ${availability}.`],
+        matchupEvidence: opponent ? [`Opponent evidence ${opponent.status ?? 'UNKNOWN'}; ${(opponent.availableMetrics ?? []).join(', ') || 'no available metrics'}.`, ...(opponent.evidence ?? []).slice(0, 2)] : [],
+        missingEvidence: [...(historicalText ? [] : ['Descriptive player history unavailable.']), ...(role?.unavailableEvidence ?? []), ...(opponent?.unavailableMetrics ?? []).map(metric => `Opponent metric unavailable: ${metric}.`)].slice(0, 8),
+        status: projection.status !== 'AVAILABLE' ? 'INSUFFICIENT_PRIOR_SEASON' : freshPrice ? 'EVALUATED' : 'STALE_PRICE',
+        probability, hypotheticalEvPercent: hypotheticalEv, expectedStat: projection.expectedStat,
+        priorSeasonGames: projection.priorSeasonGames, currentSeasonGames: projection.currentSeasonGames, reasons: projectionReasons,
+      };
+      return {
+        input: { candidateId: record.candidateId, playerId: subject.player.id, player: subject.player.name, marketKey: market,
+          line: subject.market.line!, direction: subject.market.side, odds: americanOdds, book: sportsbook,
+          quoteTimestamp: quoteEvidence?.observedAt ?? null, priceFreshness: freshness,
+          team: exactPlayer[0].team?.displayName ?? null, opponent: result.opponent,
+          roleEvidence: result.roleEvidence, injuryEvidence: result.injuryEvidence, matchupEvidence: result.matchupEvidence,
+          missingEvidence: result.missingEvidence, tipoff },
+        result,
+      };
+    }));
+    const receiptDiagnosticInputs = receiptDiagnostics.filter((row): row is NonNullable<typeof row> => row != null);
+    const receiptDiagnosticResults = receiptDiagnosticInputs.map(row => row.result);
+    const nbaV2Diagnostics = (candidateDiagnostics.length ? await buildNBAV2Diagnostics(candidateDiagnostics,
+      async (playerId, season) => (await getNBAPlayerGameLogs(playerId, season))
+        .filter(log => log.season === season && log.phase === 'REGULAR')
+        .map(log => ({ gameId: log.gameId, date: log.date, stat: log.stats })))
+      .then(rows => [...rows, ...receiptDiagnosticResults]).catch(() => receiptDiagnosticResults)
+      : receiptDiagnosticResults).map(row => ({ ...row, reasons: [...NBA_V2_VALIDATION.reasons,
+        ...row.reasons.filter(reason => !reason.startsWith('NBA V2 early-season probability calibration')
+          && !reason.startsWith('NBA V2 EV is not validated:'))] }));
     const candidatesEvaluated = nbaSession.candidates.length + (nbaSession.gameCandidates?.length ?? 0);
     const verifiedQuotesAvailable = nbaSession.modeledGames?.some(game => game.status === 'QUOTE_AVAILABLE' && (game.quotes?.length ?? 0) > 0) === true
       || nbaSession.nbaPresentationResearch?.some(record => record.quoteStatus === 'CURRENT' && record.americanOdds != null) === true;
     const marketDataAvailable = candidatesEvaluated > 0 || verifiedQuotesAvailable;
-    const missingSelectedMarkets = selectedMarketEntries.filter(entry => entry.candidateKey == null
+    // An unrestricted scope lists the whole catalog (including unconnected markets); only explicit selections can be missing.
+    const missingSelectedMarkets = marketFilter?.marketIds == null ? [] : selectedMarketEntries.filter(entry => entry.candidateKey == null
       || !nbaSession.candidates.some(record => record.marketKey === entry.candidateKey)
         && !nbaSession.gameCandidates?.some(record => record.marketKey === entry.candidateKey)
         && !nbaSession.modeledGames?.some(game => game.quotes?.some(quote => quote.market === entry.candidateKey))
@@ -524,10 +1015,14 @@ async function runScopedAgentTurn(history: AgentTurnMessage[], researchSessionId
     const providerError = (nbaSession.toolMeta.oddsSpend?.providerErrors ?? 0) > 0
       || nbaSession.toolMeta.nbaGameCoverage?.some(game => game.state === 'PROVIDER_ERROR');
     const incomplete = nbaSession.toolMeta.budgetLimited || nbaSession.toolMeta.blockReason != null
-      || nbaSession.toolMeta.nbaGameCoverage?.some(game => game.state === 'BUDGET_BLOCKED' || game.state === 'NOT_FETCHED');
-    const status = candidatesEvaluated > 0 ? (earlySeasonBlocked ? 'RESEARCH_INCOMPLETE' : 'SUCCESS')
+      || nbaSession.toolMeta.nbaGameCoverage?.some(game => game.state === 'BUDGET_BLOCKED' || game.state === 'AUTHORIZATION_REQUIRED' || game.state === 'NOT_FETCHED');
+    const missingCachedQuotes = !marketDataAvailable && !providerError && !nbaSession.toolMeta.budgetLimited
+      && !nbaSession.toolMeta.slateComplete && (nbaSession.toolMeta.nbaGameCoverage?.length ?? 0) > 0
+      && nbaSession.toolMeta.nbaGameCoverage!.every(game => game.state === 'NOT_FETCHED');
+    const status = candidatesEvaluated > 0 ? 'SUCCESS'
       : verifiedQuotesAvailable ? 'RESEARCH_INCOMPLETE'
       : providerError ? 'PROVIDER_ERROR'
+        : missingCachedQuotes ? 'NO_CACHED_SPORTSBOOK_DATA'
         : incomplete ? 'RESEARCH_INCOMPLETE'
           : nbaSession.toolMeta.gamesScheduled === 0 && researchComplete ? 'NO_GAMES'
             : nbaSession.toolMeta.slateComplete ? 'SLATE_COMPLETE'
@@ -535,32 +1030,75 @@ async function runScopedAgentTurn(history: AgentTurnMessage[], researchSessionId
                 : 'NO_SPORTSBOOK_DATA';
     const emptyReply = status === 'NO_GAMES' ? `No NBA games are scheduled on ${requestedDate}.`
       : status === 'SLATE_COMPLETE' ? `The NBA slate on ${requestedDate} is complete; no pregame markets remain.`
+        : status === 'NO_CACHED_SPORTSBOOK_DATA' ? `No matching cached sportsbook quotes were available for the ${nbaSession.toolMeta.nbaGameCoverage!.length} NBA games checked on ${requestedDate}. No candidates were evaluated and no paid refresh was performed. Fresh exact lines and prices are required before evaluation; a paid acquisition requires separate approval. NBA model probabilities and EV remain unvalidated, so obtaining prices alone does not authorize recommendations.`
         : status === 'PROVIDER_ERROR' ? 'NBA research is unavailable because a provider failed.'
           : status === 'RESEARCH_INCOMPLETE' ? `NBA research could not be completed for the requested slate. ${[...new Map((nbaSession.toolMeta.nbaGameCoverage ?? [])
             .filter(game => game.state !== 'RESEARCHED').map(game => [game.state, 0] as const)).keys()]
             .map(state => `${(nbaSession.toolMeta.nbaGameCoverage ?? []).filter(game => game.state === state).length} game(s) ${state === 'NOT_FETCHED' ? 'have no cached sportsbook quotes (refresh not performed)' : state.toLowerCase().replaceAll('_', ' ')}`)
             .concat([...new Set((nbaSession.modeledGames ?? []).filter(game => game.status === 'RESEARCH_UNAVAILABLE').map(game => game.reason))])
-            .join('. ')}`.trim()
+            .join('. ')} Unpriced or modeled research is not a betting recommendation.`.trim()
             : 'No current sportsbook NBA candidates were available for evaluation. Unpriced or modeled research is shown separately and is not a betting recommendation; it is not an evaluated rejection.';
-    const partialNote = partialCoverage && marketDataAvailable ? ' NBA research has partial coverage; available selections were evaluated independently.' : '';
+    const partialNote = partialCoverage && marketDataAvailable ? candidatesEvaluated > 0
+      ? ' NBA research has partial coverage; available selections were evaluated independently.'
+      : ' NBA research has partial coverage; quoted selections remain unevaluated.' : '';
+    const coverageReasons = partialCoverage ? (nbaSession.toolMeta.nbaGameCoverage ?? [])
+      .filter(game => game.state !== 'RESEARCHED' && game.reason)
+      .map(game => `Game ${game.gameId}: ${game.reason}`).join(' ') : '';
     const unsupported = nbaMarkets.gameLineMarkets.filter(market => market === 'FIRST_HALF' || market === 'FIRST_QUARTER');
     const plan = nbaSession.toolMeta.nbaResearchPreflight;
     const planNotice = plan?.games.flatMap(game => {
       const unavailable = game.markets.filter(market => market.needsRefresh || market.state === 'NOT_POSTED');
       return unavailable.length ? [`${game.awayTeam} at ${game.homeTeam}: ${game.status === 'BUDGET_BLOCKED' ? 'search budget prevented acquisition' :
+        game.status === 'AUTHORIZATION_REQUIRED' ? 'paid refresh requires server authorization and explicit approval' :
         'selected markets not fully available'} (${unavailable.map(market => `${market.id}: ${market.state.toLowerCase()}`).join(', ')}). ${(game as typeof game & { reason?: string }).reason ?? ''}`] : [];
     }).join(' ') ?? '';
-    return { reply: (results.length ? `Found ${results.length} qualified NBA recommendation${results.length === 1 ? '' : 's'}.`
+    const matchupEvents = acquiredNBAResearch ? await import('../../nba/prediction/researchReceipt')
+      .then(module => module.loadNBAResearchEvents(requestedDate)).catch(() => []) : [];
+    const identityEvidence = acquiredNBAResearch ? await loadNBAEvidenceMatchups(nbaSession, matchupEvents)
+      .catch(() => ({ matchups: new Map(), phases: new Map() })) : { matchups: new Map(), phases: new Map() };
+    const matchups = identityEvidence.matchups;
+    nbaSession.nbaPresentationResearch = (nbaSession.nbaPresentationResearch ?? []).map(input => ({ ...input,
+      ...(matchups.has(input.candidateId) ? { matchup: matchups.get(input.candidateId) } : {}),
+      ...(identityEvidence.phases.has(input.candidateId) ? { seasonPhase: identityEvidence.phases.get(input.candidateId), seasonPhaseCertainty: 'VERIFIED' as const } : {}) }));
+    for (const candidate of nbaSession.candidates) {
+      if (!matchups.has(candidate.candidateId) || nbaSession.nbaPresentationResearch.some(input => input.candidateId === candidate.candidateId)) continue;
+      nbaSession.nbaPresentationResearch.push({ candidateId: candidate.candidateId, matchup: matchups.get(candidate.candidateId),
+        subject: { kind: 'PLAYER_PROP', gameId: candidate.gameId ?? '', player: { id: candidate.playerId, name: candidate.player, team: candidate.team },
+          market: { key: candidate.marketKey, label: candidate.market, line: candidate.line, side: candidate.direction } },
+        seasonPhase: identityEvidence.phases.get(candidate.candidateId), seasonPhaseCertainty: 'VERIFIED' });
+    }
+    const enrichedInputs = new Map((fullNBAResearchSession.nbaPresentationResearch ?? []).map(input => [input.candidateId, input]));
+    for (const input of nbaSession.nbaPresentationResearch) enrichedInputs.set(input.candidateId, input);
+    if (['preview', 'production'].includes(process.env.VERCEL_ENV ?? '')
+      && (fullNBAResearchSession.candidates.some(candidate => candidate.nbaPrediction != null)
+        || nbaV1Inputs?.captures.length)) throw new NBAHostedV1CaptureRequiredError();
+    if (acquiredNBAResearch) researchSessionId = await withResearchStage('session-save', () => saveResearchSession({ ...fullNBAResearchSession,
+      nbaPresentationResearch: [...enrichedInputs.values()] }));
+    const nbaPresentation = buildNBAResearchPresentation(nbaSession, query, results.map(record => record.candidateId), Date.now(), matchups);
+    const researchCandidateCount = nbaPresentation.researchRankings.length;
+    return { reply: (researchCandidateCount > 0 ? `Found ${researchCandidateCount} research candidates; ${results.length} validated recommendations. Evidence completeness is not win probability. Research candidates are not betting recommendations.`
+      : results.length ? `Found ${results.length} qualified NBA recommendation${results.length === 1 ? '' : 's'}.`
       : !marketDataAvailable ? emptyReply
-        : `No NBA selections passed the existing publication requirements.${verifiedQuotesAvailable ? ` Verified sportsbook quotes are available. ${(nbaSession.modeledGames ?? []).filter(game => game.status === 'QUOTE_AVAILABLE').map(game => `${game.gameId}: ${game.reason}`).join(' ')}` : ' Modeled team research is shown separately and is not a betting recommendation.'}`) + earlySeasonNote + partialNote,
+        : candidatesEvaluated === 0 ? `Verified sportsbook quotes are available, but no current candidates were evaluated. ${(nbaSession.modeledGames ?? []).filter(game => game.status === 'QUOTE_AVAILABLE').map(game => `${game.gameId}: ${game.reason}`).join(' ')} Research is incomplete; these quotes are not betting recommendations.`
+        : `No NBA selections passed the existing publication requirements.${verifiedQuotesAvailable ? ` Verified sportsbook quotes are available. ${(nbaSession.modeledGames ?? []).filter(game => game.status === 'QUOTE_AVAILABLE').map(game => `${game.gameId}: ${game.reason}`).join(' ')}` : ' Modeled team research is shown separately and is not a betting recommendation.'}`) + (researchCandidateCount > 0 ? '' : earlySeasonNote) + partialNote
+        + (coverageReasons ? ` ${coverageReasons}` : ''),
       toolTrace: [], results, closestMisses: [], researchSessionId, modeledGames: nbaSession.modeledGames,
-      nbaPresentation: buildNBAResearchPresentation(nbaSession, query, results.map(record => record.candidateId)),
+      nbaPresentation,
+      nbaV1OnDemand: runV1OnDemand({ date: requestedDate,
+        gameIds: [...new Set([...nbaSession.candidates.map(record => record.gameId).filter((id): id is string => !!id),
+          ...(nbaSession.toolMeta.nbaGameCoverage ?? []).map(game => game.gameId),
+          ...(nbaSession.modeledGames ?? []).map(game => game.gameId)])],
+        markets: selectedMarketEntries.flatMap(entry => entry.candidateKey ? [entry.candidateKey] : []) }, nbaV1Inputs),
       nbaV2Diagnostics,
       meta: { sport: 'nba', date: requestedDate, modelVersion: 'NBA_GAME_LINES_V1', validationStatus: 'UNVALIDATED',
         ...nbaSession.toolMeta,
         gamesFound: Math.max(nbaSession.toolMeta.gamesFound ?? 0, (nbaSession.modeledGames ?? []).filter(game => (game.quotes?.length ?? 0) > 0).length),
         candidatesFound: candidatesEvaluated, marketsEvaluated: marketDataAvailable ? null : 0,
-        partialCoverage, researchComplete, status,
+        researchCandidateCount, validatedRecommendationCount: nbaPresentation.recommendedCandidateIds.length,
+        ...(missingCachedQuotes ? { priceAcquisition: { status: 'APPROVAL_REQUIRED', paidRefreshPerformed: false,
+          estimatedCredits: plan?.expectedCredits ?? null,
+          reason: 'Fresh exact sportsbook prices require a separately approved acquisition with an explicit credit cap.' } } : {}),
+        partialCoverage, researchComplete, status: researchCandidateCount > 0 ? 'SUCCESS' : status,
         marketSelection: selectedMarketEntries.map(entry => ({ ...entry, availability: nbaMarketAvailability(entry),
           researchQuoteCount: nbaSession.nbaPresentationResearch?.filter(record => [entry.id, entry.candidateKey].includes(record.subject.market.key)).length ?? 0,
           candidateCount: nbaSession.candidates.filter(record => record.marketKey === entry.candidateKey).length

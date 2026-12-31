@@ -1,20 +1,15 @@
 'use client';
 
 import Link from 'next/link';
+import { mainNavigation } from '../lib/navigation';
 
 interface MobileBottomNavProps {
   currentPath: string;
 }
 
 export function MobileBottomNav({ currentPath }: MobileBottomNavProps) {
-  const items = [
-    { label: 'DeepSide AI', href: '/ai', icon: 'ai' },
-    { label: 'Games', href: '/dashboard', icon: 'games' },
-    { label: 'Research Lab', href: '/research', icon: 'research' },
-    { label: 'Favorites', href: '/picks', icon: 'favorites' },
-    { label: 'Best +EV Plays', href: '/ai?query=Best+%2BEV+Plays', icon: 'ev' },
-    { label: 'Settings', href: '/settings', icon: 'settings' },
-  ];
+  const icons: Record<string, string> = { '/ai': 'ai', '/dashboard': 'games', '/research': 'research', '/matchups': 'matchups', '/picks': 'favorites' };
+  const items = mainNavigation.map(item => ({ ...item, icon: icons[item.href] }));
 
   return (
     <nav
@@ -69,10 +64,9 @@ export function MobileBottomNav({ currentPath }: MobileBottomNavProps) {
               <svg className="mb-0.5 h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
                 <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
               </svg>
-            ) : icon === 'ev' ? (
+            ) : icon === 'matchups' ? (
               <svg className="mb-0.5 h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-                <polyline points="23 6 13.5 15.5 8.5 10.5 1 18" />
-                <polyline points="17 6 23 6 23 12" />
+                <path d="M13 10V3L4 14h7v7l9-11h-7z" />
               </svg>
             ) : (
               <svg className="mb-0.5 h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">

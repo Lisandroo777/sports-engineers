@@ -1,0 +1,74 @@
+{
+  "status": "BLOCKED",
+  "publishable": false,
+  "independentReviewRequired": true,
+  "metrics": null,
+  "failures": [
+    {
+      "code": "MISSING_OR_INVALID_INPUT",
+      "path": "scripts/nba-v2/audit-output-2026-11-02-v1/normalized.json"
+    }
+  ],
+  "normalizationAudit": {
+    "files": 1132,
+    "eligibleBundles": 0,
+    "eligibleContracts": 0,
+    "reviewRows": "scripts/nba-v2/audit-output-2026-11-02-v1/review-rows.ndjson",
+    "evidenceCounts": {
+      "historicalSnapshots": 318,
+      "historicalQuoteSides": 210420,
+      "historicalPairedQuotes": 105068,
+      "retrospectiveCandidates": 38917,
+      "derivedGamelogRows": 47395
+    },
+    "kinds": {
+      "saved_research_artifact": 6,
+      "unrecognized": 55,
+      "retrospective_candidate_cache": 1,
+      "espn_derived_gamelog": 742,
+      "historical_price_snapshot": 318,
+      "historical_request_ledger": 3,
+      "saved_live_price_receipt": 2,
+      "aggregate_prediction_or_price_report": 5
+    },
+    "reasonCounts": {
+      "EXACT_SETTLED_OUTCOME_MISSING": 327,
+      "FROZEN_REGISTRATION_MISSING": 327,
+      "RESEARCH_ARTIFACT_NOT_EXACT_EVALUATOR_BUNDLE": 6,
+      "UNSUPPORTED_ARTIFACT_SCHEMA": 55,
+      "EXACT_CONTRACT_PROVENANCE_MISSING": 1,
+      "FEATURE_AVAILABILITY_PROVENANCE_MISSING": 1,
+      "PREGAME_PREDICTION_PROVENANCE_MISSING": 321,
+      "GAMELOG_NOT_EXACT_SETTLEMENT_OR_FEATURE_AVAILABILITY_RECEIPT": 742,
+      "EXACT_IDENTITY_PROVENANCE_MISSING": 320,
+      "MARKET_UPDATED_AFTER_SNAPSHOT": 290,
+      "ORIGINAL_REQUEST_RECEIPT_MISSING": 320,
+      "SETTLEMENT_RULE_PROVENANCE_MISSING": 320,
+      "MISSING_OR_AMBIGUOUS_TWO_SIDED_QUOTE": 37,
+      "REQUESTED_SNAPSHOT_DATE_NOT_ORIGINAL_PREGAME_PREDICTION_RECEIPT": 3,
+      "INVALID_PRICE_OR_LINE": 2,
+      "SNAPSHOT_TIMESTAMP_MISSING_OR_INVALID": 2,
+      "UNSUPPORTED_EVALUATOR_MARKET": 2,
+      "AGGREGATES_ARE_NOT_ROW_LEVEL_EVIDENCE": 5
+    },
+    "rowReasonCounts": {
+      "PREGAME_PREDICTION_PROVENANCE_MISSING": 148041,
+      "EXACT_CONTRACT_PROVENANCE_MISSING": 38917,
+      "FEATURE_AVAILABILITY_PROVENANCE_MISSING": 38917,
+      "EXACT_SETTLED_OUTCOME_MISSING": 148041,
+      "FROZEN_REGISTRATION_MISSING": 148041,
+      "MARKET_UPDATED_AFTER_SNAPSHOT": 31549,
+      "EXACT_IDENTITY_PROVENANCE_MISSING": 109124,
+      "SETTLEMENT_RULE_PROVENANCE_MISSING": 109124,
+      "ORIGINAL_REQUEST_RECEIPT_MISSING": 109124,
+      "MISSING_OR_AMBIGUOUS_TWO_SIDED_QUOTE": 1579,
+      "SNAPSHOT_TIMESTAMP_MISSING_OR_INVALID": 3961,
+      "UNSUPPORTED_EVALUATOR_MARKET": 2298,
+      "INVALID_PRICE_OR_LINE": 80
+    },
+    "mergeBlockers": [],
+    "admissionStatus": "NO_ELIGIBLE_HISTORICAL_ROWS",
+    "explanation": "No registration or prediction timestamps are invented. An empty normalization has null registration and is intentionally blocked by the existing evaluator.",
+    "inventory": "scripts/nba-v2/audit-output-2026-11-02-v1/inventory.json"
+  }
+}

@@ -1,5 +1,6 @@
 import { getNBAHistoricalValue, type NBAAnalyzableMarket } from '../market';
 import type { NBAObservedGame, NBAProbabilityDistribution } from './types';
+import { combinationCorrelation, empiricalCombinationTotals } from './combinationDistribution';
 import { sampleMean, sampleVariance } from './history';
 
 const COMPONENTS: Partial<Record<NBAAnalyzableMarket, NBAAnalyzableMarket[]>> = {
@@ -48,10 +49,7 @@ function countDistribution(mean: number, variance: number, sampleSize: number, p
 }
 
 function empiricalComboDistribution(input: { observations: NBAObservedGame[]; components: NBAAnalyzableMarket[]; targetMean: number }): NBAProbabilityDistribution | null {
-  const totals = input.observations.flatMap(({ log }) => {
-    const values = input.components.map((component) => getNBAHistoricalValue(component, log.stats));
-    return values.every((value) => value != null) ? [values.reduce((sum, value) => sum + value!, 0)] : [];
-  });
+  const totals = empiricalCombinationTotals(input.observations, input.components).map(row => row.total);
   if (totals.length < 5) return null;
   const baseline = sampleMean(totals)!;
   const variance = sampleVariance(totals) ?? 0;
@@ -70,9 +68,10 @@ export function buildNBAMarketDistribution(input: {
 }): NBAProbabilityDistribution {
   const comboComponents = COMPONENTS[input.market];
   if (comboComponents) {
+    const diagnostic = combinationCorrelation(input.observations, comboComponents);
+    if (!diagnostic) return normalDistribution(input.expectedMean, input.uncertainty ** 2, input.observations.length);
     const combo = empiricalComboDistribution({ observations: input.observations, components: comboComponents, targetMean: input.expectedMean });
     if (combo) return combo;
-    return normalDistribution(input.expectedMean, input.uncertainty ** 2, input.observations.length, 'EMPIRICAL_COMBO');
   }
   const values = input.observations.flatMap(({ log }) => {
     const value = getNBAHistoricalValue(input.market, log.stats);

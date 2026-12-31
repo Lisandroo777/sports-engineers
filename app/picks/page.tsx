@@ -90,7 +90,7 @@ export default function PicksPage() {
     });
 
   const filteredPicks = useMemo(() => {
-    let picks = picksData.filter((p) => {
+    const picks = picksData.filter((p) => {
       if (activeTab === "High Confidence") return p.confidence >= 75;
       if (activeTab === "Value") return p.projectedEdge >= 5;
       if (activeTab === "Trending") return p.recentFormScore >= 7;

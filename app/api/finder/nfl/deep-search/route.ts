@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server';
-import { runNFLFinderDeepSearch } from '@/lib/finder/nflEngine';
-import { resolveSlateDate } from '@/lib/dateModel';
-import type { FinderRunSummary } from '@/lib/finder/engine';
+import { runNFLFinderDeepSearch } from '../../../../../lib/finder/nflEngine';
+import { resolveSlateDate } from '../../../../../lib/dateModel';
+import { withAutomaticOddsRefresh } from '../../../../../lib/odds/client';
+import { withPaidResearchAuthorization } from '../../../../../lib/odds/paidAuthorization';
+import type { FinderRunSummary } from '../../../../../lib/finder/engine';
 
 export const revalidate = 0;
 
@@ -9,6 +11,10 @@ const CACHE_TTL_MS = 15 * 60 * 1000;
 const cacheByDate = new Map<string, { expires: number; data: FinderRunSummary }>();
 
 export async function GET(request: Request) {
+  return withPaidResearchAuthorization(request, () => search(request));
+}
+
+async function search(request: Request) {
   const params = new URL(request.url).searchParams;
   const slateDate = resolveSlateDate(params.get('date'));
 
@@ -23,7 +29,7 @@ export async function GET(request: Request) {
 
   if (validationMaxGames != null || validationMaxCredits != null || preflight) {
     try {
-      const data = await runNFLFinderDeepSearch(slateDate, { validationMaxGames, validationMaxCredits, preflight });
+      const data = await withAutomaticOddsRefresh(() => runNFLFinderDeepSearch(slateDate, { validationMaxGames, validationMaxCredits, preflight }));
       return NextResponse.json({ data, cached: false, validationMode: true });
     } catch {
       return NextResponse.json({ error: 'Data unavailable.' }, { status: 502 });
@@ -35,7 +41,7 @@ export async function GET(request: Request) {
     if (cached && cached.expires > Date.now()) {
       return NextResponse.json({ data: cached.data, cached: true });
     }
-    const data = await runNFLFinderDeepSearch(slateDate);
+    const data = await withAutomaticOddsRefresh(() => runNFLFinderDeepSearch(slateDate));
     cacheByDate.set(slateDate, { expires: Date.now() + CACHE_TTL_MS, data });
     return NextResponse.json({ data, cached: false });
   } catch {

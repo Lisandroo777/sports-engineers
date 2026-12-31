@@ -115,14 +115,8 @@ interface AppSidebarProps {
 export function AppSidebar({ currentPath, footer }: AppSidebarProps) {
   const [isOpen, setIsOpen] = useState(false);
 
-  // Reference sidebar approved list:
-  // DeepSide AI, Games, Research Lab, AI Favorites, Best +EV Plays, Settings
   const sidebarItems: { label: string; href: string }[] = [
-    { label: 'DeepSide AI', href: '/ai' },
-    { label: 'Games', href: '/dashboard' },
-    { label: 'Research Lab', href: '/research' },
-    { label: 'AI Favorites', href: '/picks' },
-    { label: 'Best +EV Plays', href: '/ai?query=Best+%2BEV+Plays' },
+    ...mainNavigation,
     { label: 'Settings', href: '/settings' },
     { label: 'System Health', href: '/system-health' },
   ];

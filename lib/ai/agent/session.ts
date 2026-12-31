@@ -46,8 +46,19 @@ export interface GenericOpponentContext {
   metrics?: unknown[];
 }
 
+/** Compact archived model output; original model inputs and evidence remain in the archive. */
+export interface NBAHistoricalSummary {
+  prediction: Pick<NBAProjectionResult, 'expectedStat' | 'statUncertainty' | 'expectedMinutes' | 'minutesUncertainty'
+    | 'sampleSize' | 'availableSampleSize' | 'probabilities' | 'expectedValuePercent' | 'evaluatedAt' | 'asOf'
+    | 'targetPhase' | 'reliability' | 'modelBinding'> | null;
+  opponentEvidenceGroups: number | null;
+}
+
 /** One fully researched candidate, flattened for storage and for follow-up tool answers. */
 export interface ResearchCandidateRecord {
+  nbaHistoricalSummary?: NBAHistoricalSummary;
+  nbaSeasonalResearch?: import('../../nba/seasonalResearch').NBASeasonalResearchEvidence;
+  nbaSeasonalAnalysis?: EliteResearchAnalysis & { seasonalEvidence: import('../../nba/seasonalResearch').NBASeasonalResearchEvidence };
   mlbContext?: import('../../mlb/researchContext').MLBResearchContext;
   mlbEligibilityFailures?: string[];
   mlbEligibilityFacts?: {
@@ -146,6 +157,8 @@ export interface ResearchCandidateRecord {
   nflResearchProfile?: NFLResearchProfile;
   /** Present only on NBA records using the isolated NBA_MODEL_V1 engine. */
   nbaPrediction?: NBAProjectionResult | null;
+  /** Exact server-side input for reproducible, non-publishable provisional estimates. */
+  nbaProjectionInput?: import('../../nba/prediction/types').NBAProjectionInput | null;
   nbaInjuryEvidence?: import('../../nba/prediction/types').NBAInjuryEvidence;
   nbaResearchEvidence?: import('../../nba/researchEvidence').NBAResearchEvidence | null;
   nbaHistory?: import('../../nba/history').NBAMarketHistory | null;
@@ -155,6 +168,7 @@ export interface ResearchSessionToolMeta {
   nbaResearchPreflight?: Awaited<ReturnType<typeof import('../../nba/prediction/researchPreflight').preflightNBAResearch>> | null;
   mlbGameCoverage?: import('../../finder/engine').FinderGameCoverage[];
   nbaGameCoverage?: import('../../finder/nbaEngine').NBAGameCoverage[];
+  nbaMarketCoverage?: Array<import('../../nba/prediction/v1MarketCoverage').V1MarketCoverageRecord & { gameId: string }>;
   slateComplete?: boolean;
   blockReason?: import('../../finder/nbaEngine').NBAFinderSummary['blockReason'];
   oddsSpend?: import('../../finder/nbaEngine').NBAFinderSummary['oddsSpend'];
@@ -172,8 +186,42 @@ export interface ResearchSessionToolMeta {
   nflLedger?: import('../../nfl/slateLedger').NFLSlateLedger;
 }
 
+export interface NBAV1PublicationReference {
+  runId: string;
+  manifestHash: string;
+  candidateHash: string;
+  gameId: string;
+  eventId: string;
+  slateDate: string;
+  synthetic: boolean;
+}
+
 /** The AI's persistent memory of the last successful research run — the source of truth for follow-ups. */
 export interface ResearchSession {
+  nbaHistoricalCapture?: {
+    runId: string;
+    /** Hash of the completed manifest, or of the explicitly identified archived report. */
+    manifestHash: string;
+    artifactFormat?: 'ARCHIVED_BATCH_REPORT';
+    analyzedAt: string;
+    receiptObservedAt: string;
+    candidateCount: number;
+    freshQuoteCandidatesAtAnalysis: number;
+    expiredQuoteCandidatesAtAnalysis: number;
+    additionalCaptures?: Array<{
+      runId: string;
+      manifestHash: string;
+      artifactFormat?: 'ARCHIVED_BATCH_REPORT';
+      analyzedAt: string;
+      receiptObservedAt: string;
+      candidateCount: number;
+      freshQuoteCandidatesAtAnalysis: number;
+      expiredQuoteCandidatesAtAnalysis: number;
+    }>;
+  };
+  nbaV1ResearchFilter?: import('../../nba/researchMarkets').NBAResearchFilter;
+  nbaV1Publication?: NBAV1PublicationReference;
+  nbaV1Discovery?: { publications: NBAV1PublicationReference[]; candidateIds: string[]; snapshotOnly?: boolean; markets?: string[] };
   nbaPresentationResearch?: import('../../nba/presentation').PickPresentationInput[];
   gameCandidates?: import('../../nba/prediction/gameLines/recommendations').GameRecommendation[];
   modeledGames?: import('../../nba/prediction/gameLines/recommendations').ModeledGameResearch[];
@@ -363,6 +411,8 @@ function priceGradeFromEv(evPercent: number | null): ResearchCandidateRecord['pr
  * nothing is invented to fill an MLB-shaped gap.
  */
 export interface GenericResearchCandidate {
+  nbaSeasonalResearch?: import('../../nba/seasonalResearch').NBASeasonalResearchEvidence;
+  nbaSeasonalAnalysis?: EliteResearchAnalysis & { seasonalEvidence: import('../../nba/seasonalResearch').NBASeasonalResearchEvidence };
   candidateId: string;
   playerId?: number | null;
   teamId?: number | null;
@@ -410,6 +460,7 @@ export interface GenericResearchCandidate {
   nflHistory?: NFLMarketHistory | null;
   nflKickingResearch?: NFLKickingResearch;
   nbaPrediction?: NBAProjectionResult | null;
+  nbaProjectionInput?: import('../../nba/prediction/types').NBAProjectionInput | null;
   nbaInjuryEvidence?: import('../../nba/prediction/types').NBAInjuryEvidence;
   nbaResearchEvidence?: import('../../nba/researchEvidence').NBAResearchEvidence | null;
   nbaHistory?: import('../../nba/history').NBAMarketHistory | null;
@@ -511,8 +562,11 @@ function toGenericRecord(candidate: GenericResearchCandidate, rank: number): Res
     nflHistory: candidate.nflHistory ?? null,
     ...(candidate.nflKickingResearch ? { nflKickingResearch: candidate.nflKickingResearch } : {}),
       ...(candidate.sport?.toLowerCase() === 'nba' && candidate.nbaPrediction ? { nbaPrediction: candidate.nbaPrediction } : {}),
+      ...(candidate.sport?.toLowerCase() === 'nba' && candidate.nbaProjectionInput ? { nbaProjectionInput: candidate.nbaProjectionInput } : {}),
       ...(candidate.sport?.toLowerCase() === 'nba' && candidate.nbaInjuryEvidence ? { nbaInjuryEvidence: candidate.nbaInjuryEvidence } : {}),
       ...(candidate.sport?.toLowerCase() === 'nba' ? { nbaResearchEvidence: candidate.nbaResearchEvidence ?? null, nbaHistory: candidate.nbaHistory ?? null } : {}),
+      ...(candidate.sport?.toLowerCase() === 'nba' && candidate.nbaSeasonalResearch ? { nbaSeasonalResearch: candidate.nbaSeasonalResearch } : {}),
+      ...(candidate.sport?.toLowerCase() === 'nba' && candidate.nbaSeasonalAnalysis ? { nbaSeasonalAnalysis: candidate.nbaSeasonalAnalysis } : {}),
     gameId: candidate.gameId, eventId: candidate.eventId, retrievedAt: candidate.retrievedAt, sourceGameId: candidate.sourceGameId,
     nflResearchProfile: candidate.nflResearchProfile,
   };

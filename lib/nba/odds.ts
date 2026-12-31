@@ -26,18 +26,22 @@ export interface RawNBAEventOdds {
   bookmakers?: RawNBABookmaker[];
 }
 
-/** Finds one NBA odds event by exact normalized home/away names and optional slate date. */
+/** Finds a unique NBA odds event by exact normalized home/away names and optional slate date. */
 export function findNBAOddsEvent(
   homeTeam: string,
   awayTeam: string,
   events: OddsEvent[],
   slateDate?: string,
 ): OddsEvent | null {
-  const normalize = (value: string) => value.toLowerCase().replace(/[^a-z]/g, '');
-  return events.find((event) => {
+  const normalize = (value: string) => {
+    const key = value.toLowerCase().replace(/[^a-z0-9]/g, '');
+    return key === 'laclippers' ? 'losangelesclippers' : key;
+  };
+  const matches = events.filter((event) => {
     if (slateDate && event.commenceTime.slice(0, 10) !== slateDate) return false;
     return normalize(event.homeTeam) === normalize(homeTeam) && normalize(event.awayTeam) === normalize(awayTeam);
-  }) ?? null;
+  });
+  return matches.length === 1 ? matches[0] : null;
 }
 
 /**

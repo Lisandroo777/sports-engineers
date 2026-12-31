@@ -42,4 +42,10 @@ export interface NBAGameLogEntry {
   homeAway: 'home' | 'away';
   result: string | null;
   stats: NBAGameStatMap;
+  historyProvenance?: {
+    source: 'DURABLE_FREE_HISTORY'; revision: number; hash: string; playerId: string; teamId: string;
+    receipt: { url: string; sha256: string; fetchedAt: string; completedAt?: string | null };
+    completedAt: string | null; completionEvidence: unknown; knownAt: string; availableAt: string;
+    originalKnownAt: string | null; identityEvidence: string;
+  };
 }

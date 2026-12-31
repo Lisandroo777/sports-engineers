@@ -1,0 +1,7 @@
+# Independent roster identity observation
+
+`verifyOfficialRosterIdentities` obtains a fresh ESPN team roster directly over HTTPS, with certificate verification, a fixed endpoint, no redirects, a response size limit, and a 15-second deadline. It requires the request and completed response to precede tipoff; no arbitrary lead-time limit applies. The basketball date must agree with the tipoff in America/New_York. The roster team ID and full display name must match the request and every supplied report row. Player names must match the ESPN roster exactly and uniquely; no aliases, fuzzy matches, or availability are inferred. Rows without players have no resolution.
+
+The result records the SHA-256 hash of the response bytes and the local completion time. These describe the observation, not ESPN's last roster update: a current roster snapshot cannot prove historical membership or guarantee membership at tipoff. The result is not an `IdentityEntry` validity interval and is not connected to the existing claims or model pipeline. The caller must independently verify the injury report, matchup, target team ID, and tipoff. Name formatting differences, trades, stale provider data, and missing roster fields can leave identities unresolved or reject the observation. The source fields are provenance, not a portable trust token: serialized results and caller-supplied identity maps must not be treated as authenticated.
+
+The test suite mocks the HTTPS transport; it makes no live requests. Invoking the verifier outside tests does make one free ESPN network request.

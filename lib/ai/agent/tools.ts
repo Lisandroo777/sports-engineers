@@ -1,4 +1,5 @@
-import { runFinderDeepSearch, type FinderResult, type FinderRunSummary } from '../../finder/engine';
+import { isNBAPublicationEligible, nbaPublicationEligibility } from '../../nba/publication';
+import { runFinderDeepSearch, type FinderRunSummary } from '../../finder/engine';
 import { isAutomaticOddsRefreshEnabled } from '../../odds/autoRefreshLedger';
 import { withResearchStage } from '../../reliability/researchFailure';
 import { runNFLFinderDeepSearch, type NFLFinderSummary, type NFLFinderOptions } from '../../finder/nflEngine';
@@ -22,7 +23,7 @@ import { getNBAPlayerGameLogs } from '../../nba/stats';
 import { classifyNBAMarketIntent, unsupportedNBAGameLineNotice } from '../../nba/prediction/marketIntent';
 import { DEFAULT_NBA_RESEARCH_FILTER } from '../../nba/researchMarkets';
 import { NBA_VERIFIED_RESEARCH_MARKETS } from '../../nba/prediction/researchReceipt';
-import { matchesNBAResearchFilter, type NBAResearchFilter } from '../../nba/researchMarkets';
+import { bestNBASportsbookSelections, isAllowedNBAAmericanOdds, matchesNBAResearchFilter, type NBAResearchFilter } from '../../nba/researchMarkets';
 import { rankNBARecommendations } from '../../nba/prediction/ranking';
 import { NFL_QB_MARKETS, NFL_RB_MARKETS, NFL_WR_TE_MARKETS, NFL_KICKER_MARKETS, NFL_DEFENSE_MARKETS, NFL_ELITE_MARKETS, type NFLAnalyzableMarketKey } from '../../nfl/oddsTypes';
 import { SPORT_RESEARCH_ADAPTERS, detectSport, normalizeSport, type SupportedSport } from '../sportResearchAdapters';
@@ -44,8 +45,28 @@ import { requestedMLBTeams, isMLBGameMarketRequest } from '../../../communicatio
 import { isNFLGameResearchPublishable } from '../../nfl/partialCoverage';
 
 export const MAX_RESULTS_CEILING = 15;
+export const NBA_MAX_RESULTS_CEILING = 25;
 
 export function nbaFinderCandidateToGeneric(candidate: NBACandidate): GenericResearchCandidate {
+  if (candidate.historicalReplay) throw new Error('HISTORICAL_REPLAY_CANNOT_ENTER_CURRENT_SESSION');
+  return mapNBAFinderCandidate(candidate);
+}
+
+export function nbaArchivedFinderCandidateToGeneric(candidate: NBACandidate): GenericResearchCandidate {
+  if (candidate.historicalReplay !== true || candidate.priceFreshness !== 'STALE'
+    || candidate.nbaPrediction != null && (candidate.nbaPrediction.eligibleForReview !== false
+      || candidate.nbaPrediction.valueQualified !== false || candidate.nbaPrediction.expectedValuePercent !== null)) {
+    throw new Error('HISTORICAL_REPLAY_SCOPE_INVALID');
+  }
+  const mapped = mapNBAFinderCandidate(candidate);
+  return { ...mapped, bestAlternateLine: null, analysis: { ...mapped.analysis, priceFreshness: 'STALE', priceCurrent: false,
+    trueProbability: null, trueProbabilityBasis: null, modelProbability: null, priceEdgePercent: null, evPercent: null,
+    qualification: 'REJECT', eliteQualified: false, valueQualified: false, researchQualified: false, whyQualified: [] } };
+}
+
+function mapNBAFinderCandidate(candidate: NBACandidate): GenericResearchCandidate {
+  const publication = nbaPublicationEligibility(candidate.nbaPrediction?.modelVersion);
+  const eligible = isNBAPublicationEligible(publication);
   return {
     candidateId: candidate.id, playerId: candidate.playerId, teamId: candidate.teamId ?? null, player: candidate.playerName, team: candidate.team, opponent: candidate.opponent,
     gameId: candidate.gameId,
@@ -58,7 +79,11 @@ export function nbaFinderCandidateToGeneric(candidate: NBACandidate): GenericRes
     average: candidate.history?.windows.season.mean ?? null, median: candidate.history?.windows.season.median ?? null,
     homeHitRate: candidate.history?.splits?.home.rate ?? null, awayHitRate: candidate.history?.splits?.away.rate ?? null,
     nbaHistory: candidate.history, nbaResearchEvidence: candidate.researchEvidence ?? null,
-    analysis: candidate.eliteAnalysis!, nbaPrediction: candidate.nbaPrediction, sport: 'nba',
+    ...(candidate.seasonalResearch ? { nbaSeasonalResearch: candidate.seasonalResearch } : {}),
+    ...(candidate.seasonalAnalysis ? { nbaSeasonalAnalysis: candidate.seasonalAnalysis } : {}),
+    analysis: eligible ? candidate.eliteAnalysis! : { ...candidate.eliteAnalysis!, eliteQualified: false, valueQualified: false,
+      rejectedReasons: [...(candidate.eliteAnalysis?.rejectedReasons ?? []), publication.reason] },
+    nbaPrediction: candidate.nbaPrediction, nbaProjectionInput: candidate.nbaProjectionInput, sport: 'nba',
     matchupAvailable: candidate.opponentContext != null && candidate.opponentContext.status !== 'UNAVAILABLE',
     roleKnown: candidate.researchContext?.sections.rotation.recentRole !== 'UNKNOWN' && candidate.researchContext != null,
     injuryKnown: candidate.researchContext?.sections.availability.state === 'AVAILABLE',
@@ -715,6 +740,7 @@ type CandidateRankArgs = {
   resolvedDate?: string;
   requireFreshNFLInjury?: boolean;
   nbaResearchFilter?: NBAResearchFilter;
+  unboundedNBARanking?: boolean;
 };
 
 const MIN_OFFICIAL_ODDS = -900;
@@ -747,6 +773,7 @@ export function detectRequestedGames(query: string, games: Array<{ gameId: strin
 
 export function parseCandidateSearchConstraints(query: string, candidates: ResearchCandidateRecord[], sport?: string): CandidateSearchConstraints {
   const normalized = query.toLowerCase();
+  const nba = sport === 'nba' || detectSport(query) === 'nba';
   const nfl = sport === 'nfl' || detectSport(query) === 'nfl' || (detectSport(query) == null && candidates.some((candidate) => NFL_ELITE_MARKETS.includes(candidate.marketKey as NFLAnalyzableMarketKey)));
   const nflScope = nfl ? parseNFLRequestScope(query) : null;
   const range = normalized.match(/(?:between|from)\s*([+-]\d{2,4})\s*(?:and|to)\s*([+-]\d{2,4})/i);
@@ -794,7 +821,8 @@ export function parseCandidateSearchConstraints(query: string, candidates: Resea
       : nflScope?.rankingIntent === 'MOST_LIKELY' || /\b(?:safer|safest|most likely|highest probability|highest chance|lower risk)\b/i.test(query) ? 'safety' : 'balanced',
     qualityFloor: qualityFloorFromQuery(query),
     showPasses: queryRequestsPasses(query),
-    maxResults: Math.min(MAX_RESULTS_CEILING, Math.max(1, requestedCount ? Number(requestedCount[1]) : MAX_RESULTS_CEILING)),
+    maxResults: Math.min(nba ? NBA_MAX_RESULTS_CEILING : MAX_RESULTS_CEILING,
+      Math.max(1, requestedCount ? Number(requestedCount[1]) : nba ? NBA_MAX_RESULTS_CEILING : MAX_RESULTS_CEILING)),
     player,
     team: mentionedTeams.length === 1 ? mentionedTeams[0] : null,
     market,
@@ -814,7 +842,9 @@ export function selectRankedCandidates(candidates: ResearchCandidateRecord[], qu
   }
   if (args.resolvedDate && constraints.date) constraints.date = args.resolvedDate;
   const nfl = args.sport === 'nfl' || constraints.sport === 'nfl';
-  let pool = candidates.filter((candidate) => candidate.odds != null && candidate.odds >= MIN_OFFICIAL_ODDS);
+  const nba = args.sport === 'nba' || constraints.sport === 'nba';
+  let pool = candidates.filter((candidate) => candidate.odds != null
+    && (nba ? isAllowedNBAAmericanOdds(candidate.odds) : candidate.odds >= MIN_OFFICIAL_ODDS));
   if (args.sport === 'nba' && args.nbaResearchFilter) pool = pool.filter(candidate =>
     matchesNBAResearchFilter(args.nbaResearchFilter!, candidate.marketKey, candidate.direction));
   if (nfl && args.requireFreshNFLInjury) pool = pool.filter((candidate) => isNFLInjuryContextFresh(candidate.injuryContext as Parameters<typeof isNFLInjuryContextFresh>[0]));
@@ -848,6 +878,8 @@ export function selectRankedCandidates(candidates: ResearchCandidateRecord[], qu
   if (nfl && constraints.researchMode === 'DEEP') pool = pool.filter((candidate) => candidate.nflResearchProfile?.researchMode !== 'STANDARD');
 
   const eligible = pool.map((candidate) => nfl ? evaluateNFLSavedResearchMode(candidate, constraints.researchMode) : candidate).flatMap((candidate) => {
+    if ((args.sport === 'nba' || constraints.sport === 'nba' || candidate.nbaPrediction != null)
+      && !isNBAPublicationEligible(nbaPublicationEligibility(candidate.nbaPrediction?.modelVersion))) return [];
     const decision = classifyPickTier(candidate, nfl ? 'nfl' : args.sport ?? constraints.sport ?? undefined);
     const tier = decision.pickTier;
     if (constraints.showPasses) return tier === 'PASS' ? [{ ...candidate, ...decision }] : [];
@@ -856,8 +888,14 @@ export function selectRankedCandidates(candidates: ResearchCandidateRecord[], qu
       && (!nfl || (!candidate.isAlternate && NFL_ELITE_MARKETS.includes(candidate.marketKey as NFLAnalyzableMarketKey)))
       ? [{ ...candidate, ...decision }] : [];
   });
-  const uniqueEligible = nfl ? groupNFLUnderlyingPlays(eligible, pool) : [...eligible];
-  const nba = args.sport === 'nba' || constraints.sport === 'nba';
+  const uniqueEligible = nfl ? groupNFLUnderlyingPlays(eligible, pool) : nba
+    ? bestNBASportsbookSelections(eligible, candidate => ({
+      subject: { kind: 'PLAYER_PROP', gameId: candidate.gameId ?? '',
+        player: { id: candidate.playerId, name: candidate.player, team: candidate.team },
+        market: { key: candidate.marketKey, label: candidate.market, line: candidate.line, side: candidate.direction } },
+      odds: candidate.odds, book: candidate.book, status: candidate.priceFreshness,
+    }))
+    : [...eligible];
   const nbaIntent = constraints.sort === 'value' ? 'BEST_VALUE' as const
     : constraints.sort === 'safety' ? 'MOST_LIKELY' as const
       : constraints.sort === 'payout' ? 'PAYOUT' as const : 'BEST' as const;
@@ -877,7 +915,10 @@ export function selectRankedCandidates(candidates: ResearchCandidateRecord[], qu
           || (b.priceEdgePercent ?? -Infinity) - (a.priceEdgePercent ?? -Infinity)
           || a.trapRisk - b.trapRisk || b.researchScore - a.researchScore);
   const requestedCount = query.match(/\b(?:top|best|show(?:\s+me)?|find|give(?:\s+me)?)\s+(\d+)\b/i)?.[1];
-  const limit = args.sport === 'nfl' || args.sport === 'nba'
+  const limit = nba
+    ? args.unboundedNBARanking ? ordered.length
+      : Math.min(NBA_MAX_RESULTS_CEILING, Math.max(1, requestedCount ? Number(requestedCount) : args.maxResults ?? NBA_MAX_RESULTS_CEILING))
+    : args.sport === 'nfl'
     ? requestedCount ? Math.max(1, Number(requestedCount)) : args.maxResults ?? ordered.length
     : Math.min(constraints.maxResults, args.maxResults ?? MAX_RESULTS_CEILING);
   const selected = ordered.slice(0, limit);
@@ -1194,7 +1235,7 @@ export const TOOL_DEFINITIONS = [
       properties: {
         sport: { type: 'string' },
         date: { type: 'string' },
-        maxResults: { type: ['integer', 'null'], description: `Ceiling, max ${MAX_RESULTS_CEILING}. Defaults to ${MAX_RESULTS_CEILING}.` },
+        maxResults: { type: ['integer', 'null'], description: `NBA ceiling ${NBA_MAX_RESULTS_CEILING}; other sports ceiling ${MAX_RESULTS_CEILING}.` },
         eliteOnly: { type: ['boolean', 'null'], description: 'Legacy compatibility only. Quality floors are determined exclusively from the user request; default is all publishable tiers from LEAN upward.' },
         playerType: { type: ['string', 'null'], enum: ['hitter', 'pitcher', 'any', null] },
         side: { type: ['string', 'null'], enum: ['over', 'under', 'any', null] },

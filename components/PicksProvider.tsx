@@ -53,14 +53,19 @@ export function PicksProvider({ children }: { children: ReactNode }) {
   const [isHydrated, setIsHydrated] = useState(false);
 
   useEffect(() => {
-    try {
-      const stored = window.localStorage.getItem(STORAGE_KEY);
-      if (stored) setPicks(JSON.parse(stored) as SavedPick[]);
-    } catch {
-      window.localStorage.removeItem(STORAGE_KEY);
-    } finally {
-      setIsHydrated(true);
-    }
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      try {
+        const stored = window.localStorage.getItem(STORAGE_KEY);
+        if (stored) setPicks(JSON.parse(stored) as SavedPick[]);
+      } catch {
+        window.localStorage.removeItem(STORAGE_KEY);
+      } finally {
+        setIsHydrated(true);
+      }
+    });
+    return () => { active = false; };
   }, []);
 
   useEffect(() => {

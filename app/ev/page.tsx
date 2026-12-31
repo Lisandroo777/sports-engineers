@@ -28,7 +28,6 @@ export default function EvPage() {
 
   useEffect(() => {
     if (!selectedGame) return;
-    setOpportunities([]);
     fetch(`/api/odds/mlb/ev?home=${encodeURIComponent(selectedGame.homeTeam.name)}&away=${encodeURIComponent(selectedGame.awayTeam.name)}`)
       .then((response) => response.ok ? response.json() : null)
       .then((payload) => setOpportunities(payload?.data ?? []));
@@ -46,7 +45,7 @@ export default function EvPage() {
       <div className="mx-auto max-w-7xl space-y-5">
         <div><h1 className="text-2xl font-bold text-white">+EV</h1><p className="mt-1 text-sm text-slate-400">Market Consensus EV. Fair probability is derived from available sportsbook prices after vig removal.</p></div>
         <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-white/6 bg-white/3 p-3">
-          <select value={selectedGameId} onChange={(event) => setSelectedGameId(event.target.value)} className="rounded-lg border border-white/10 bg-[#0b1522] px-3 py-2 text-sm text-white">
+          <select value={selectedGameId} onChange={(event) => { setOpportunities([]); setSelectedGameId(event.target.value); }} className="rounded-lg border border-white/10 bg-[#0b1522] px-3 py-2 text-sm text-white">
             {games.map((game) => <option key={game.id} value={game.id}>{game.awayTeam.name} @ {game.homeTeam.name}</option>)}
           </select>
           <select value={minEv} onChange={(event) => setMinEv(Number(event.target.value))} className="rounded-lg border border-white/10 bg-[#0b1522] px-3 py-2 text-sm text-white"><option value={0}>Any +EV</option><option value={2}>2%+</option><option value={5}>5%+</option></select>

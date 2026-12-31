@@ -95,7 +95,7 @@ export function normalizeSummary(payload: unknown, source: SourceReference): Con
     const id = text(play.id);
     if (!id) return [];
     const clock = parseMinutes(record(play.clock).displayValue);
-    return [{ id, sequence: numeric(play.sequenceNumber) ?? Number.NaN, period: numeric(record(play.period).number),
+    return [{ id, sequence: numeric(play.sequenceNumber), period: numeric(record(play.period).number),
       secondsRemaining: clock != null ? clock * 60 : null, wallclock: iso(play.wallclock), type: text(record(play.type).text) ?? 'UNKNOWN',
       text: text(play.text) ?? '', teamId: numeric(record(play.team).id),
       participantIds: list(play.participants).map(entry => numeric(record(record(entry).athlete).id)).filter((id): id is number => id != null),
@@ -129,8 +129,11 @@ export function normalizeSummary(payload: unknown, source: SourceReference): Con
     });
     const total = totals.find(entry => numeric(record(entry.team).id) === teamId);
     const stats = list(total?.statistics).map(record);
+    const teamStats = normalizeStats(stats.map(stat => String(stat.name)), stats.map(stat => stat.displayValue ?? stat.value));
+    const score = teamId === game.homeTeamId ? game.homeScore : game.awayScore;
+    if (!stats.some(stat => stat.name === 'points') && score != null && Number.isInteger(score) && score >= 0) teamStats.points = score;
     return [{ teamId: teamId!, players: [...new Map(players.map(player => [player.playerId, player])).values()],
-      stats: normalizeStats(stats.map(stat => String(stat.name)), stats.map(stat => stat.displayValue ?? stat.value)),
+      stats: teamStats,
       paintPoints: numeric(stats.find(stat => stat.name === 'pointsInPaint')?.displayValue),
       rosterComplete: players.length >= 5 && players.filter(player => player.starter === true).length === 5 && players.every(player => player.didNotPlay != null),
       participationCoverage: { rows: players.length, known: players.filter(player => player.didNotPlay != null).length, starters: players.filter(player => player.starter === true).length } } satisfies TeamObservation];

@@ -24,7 +24,7 @@ const UNAVAILABLE_METRICS = [...NBA_DEFENSIVE_METRIC_NAMES];
 
 function buildContext(teamId: number, stats: Awaited<ReturnType<typeof getNBATeamStats>>): NBAOpponentContext {
   const defensiveCategory = stats.filter((s) => s.category != null && /defen/i.test(s.category));
-  const source = defensiveCategory.length > 0 ? defensiveCategory : stats;
+  const source = defensiveCategory;
   const matched = source.filter((s) => NBA_DEFENSIVE_METRIC_NAMES.includes(s.name) && s.value != null);
 
   const availableMetrics = matched.map((s) => s.displayName);

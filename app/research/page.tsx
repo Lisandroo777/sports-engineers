@@ -86,7 +86,7 @@ function ResearchPageContent() {
     return sportParam === 'nfl' ? 'NFL' : 'MLB';
   });
   const [selectedDate, setSelectedDate] = useState(() => resolveSlateDate(searchParams.get('date')));
-  const [playerFilter, setPlayerFilter] = useState("");
+  const [playerFilter, setPlayerFilter] = useState(() => searchParams.get('q') ?? "");
   const [teamFilter, setTeamFilter] = useState("All");
   const [propTypeFilter, setPropTypeFilter] = useState("All");
   const [oddsFilter, setOddsFilter] = useState("All");
@@ -122,6 +122,20 @@ function ResearchPageContent() {
   const [liveNFLSearchError, setLiveNFLSearchError] = useState(false);
   const quickActionsRef = useRef<HTMLDivElement>(null);
   const comparePanelRef = useRef<HTMLDivElement>(null);
+  const [previousSearch, setPreviousSearch] = useState({ playerFilter, selectedSport });
+  const [previousDate, setPreviousDate] = useState(selectedDate);
+
+  if (previousSearch.playerFilter !== playerFilter || previousSearch.selectedSport !== selectedSport) {
+    setPreviousSearch({ playerFilter, selectedSport });
+    if (selectedSport !== 'MLB' || playerFilter.trim().length < 2) setLivePlayers([]);
+    if (selectedSport !== 'NFL' || playerFilter.trim().length < 2) setLiveNFLPlayers([]);
+  }
+
+  if (previousDate !== selectedDate) {
+    setPreviousDate(selectedDate);
+    setLiveListLoading(true);
+    setLiveListError(false);
+  }
 
   // Keep the URL's ?sport=/?date= params in sync with the selectors so links/refreshes preserve the chosen slate.
   useEffect(() => {
@@ -136,7 +150,7 @@ function ResearchPageContent() {
 
   useEffect(() => {
     const query = playerFilter.trim();
-    if (selectedSport !== 'MLB' || query.length < 2) { setLivePlayers([]); return; }
+    if (selectedSport !== 'MLB' || query.length < 2) return;
     const timeoutId = window.setTimeout(() => {
       setLiveSearchLoading(true); setLiveSearchError(false);
       fetch(`/api/mlb/players/search?q=${encodeURIComponent(query)}`)
@@ -150,7 +164,7 @@ function ResearchPageContent() {
 
   useEffect(() => {
     const query = playerFilter.trim();
-    if (selectedSport !== 'NFL' || query.length < 2) { setLiveNFLPlayers([]); return; }
+    if (selectedSport !== 'NFL' || query.length < 2) return;
     const timeoutId = window.setTimeout(() => {
       setLiveNFLSearchLoading(true); setLiveNFLSearchError(false);
       fetch(`/api/nfl/players/search?q=${encodeURIComponent(query)}`)
@@ -162,17 +176,8 @@ function ResearchPageContent() {
     return () => window.clearTimeout(timeoutId);
   }, [playerFilter, selectedSport]);
 
-  // Prefill from ?q= (e.g. Dashboard header search) once on mount.
-  useEffect(() => {
-    const q = searchParams.get('q');
-    if (q) setPlayerFilter(q);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   useEffect(() => {
     let cancelled = false;
-    setLiveListLoading(true);
-    setLiveListError(false);
     fetch(`/api/finder/mlb/deep-search?date=${encodeURIComponent(selectedDate)}`)
       .then((res) => (res.ok ? res.json() : null))
       .then((payload: { data: FinderRunSummary } | null) => { if (!cancelled && payload) setLiveSummary(payload.data); })
@@ -355,14 +360,17 @@ function ResearchPageContent() {
 
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top nav */}
-        <header className="flex shrink-0 items-center gap-3 border-b border-white/5 bg-[#0b1522] px-4 py-2.5">
-          <label className="flex max-w-sm flex-1 items-center gap-2 rounded-xl border border-white/8 bg-white/5 px-3 py-1.5 text-sm text-slate-400">
+        <header className="flex shrink-0 flex-wrap items-center gap-3 border-b border-white/5 bg-[#0b1522] px-4 py-2.5">
+          <label className="flex min-w-0 basis-full items-center gap-2 rounded-xl border border-white/8 bg-white/5 px-3 py-1.5 text-sm text-slate-400 sm:max-w-sm sm:flex-1 sm:basis-auto">
             <svg className="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} viewBox="0 0 24 24"><path d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
-            <input className="flex-1 bg-transparent text-sm outline-none placeholder:text-slate-600" placeholder="Search players, teams, props..." value={playerFilter} onChange={(e) => setPlayerFilter(e.target.value)} />
+            <input className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-slate-600" placeholder="Search players, teams, props..." value={playerFilter} onChange={(e) => setPlayerFilter(e.target.value)} />
             <kbd className="rounded border border-white/10 px-1.5 py-0.5 text-[10px] text-slate-600">K</kbd>
           </label>
-          <div className="ml-auto flex items-center gap-2">
+          <div className="ml-auto flex min-w-0 flex-wrap items-center gap-2">
             <div className="flex items-center gap-1 rounded-xl border border-white/8 bg-white/5 p-1 text-sm font-medium">
+              <Link href={`/ai?sport=nba&date=${selectedDate}`} className="rounded-lg px-2.5 py-1 text-slate-400 transition hover:text-white" aria-label="NBA research">
+                NBA
+              </Link>
               <button
                 onClick={() => setSelectedSport('MLB')}
                 className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 transition ${selectedSport === 'MLB' ? 'bg-emerald-500/20 text-emerald-300' : 'text-slate-400 hover:text-white'}`}

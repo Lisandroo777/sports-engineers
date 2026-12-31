@@ -1,4 +1,5 @@
-import { espnNBAWebFetch } from './client';
+import { espnNBAWebFetch, type NBAESPNCollector } from './client';
+import { loadDurableNBAPlayerHistory, type DurableNBAHistoryOptions } from './durableHistoryReader';
 import type { NBAGameLogEntry, NBAGameStatMap } from './types';
 
 interface RawEvent { id: string; gameDate?: string; atVs?: string; gameResult?: string; season?: { year?: number; type?: number; name?: string }; week?: { text?: string }; opponent?: { displayName?: string; abbreviation?: string }; }
@@ -8,27 +9,45 @@ interface RawSeasonType { displayName: string; type?: string; categories?: RawCa
 interface RawGameLogResponse { names?: string[]; events?: Record<string, RawEvent>; seasonTypes?: RawSeasonType[]; }
 
 function parseStat(value: string, key: string): number | null {
+  if (!value.trim()) return null;
   if (key === 'minutes') {
     const parts = value.split(':').map(Number);
-    return parts.length === 2 && parts.every(Number.isFinite) ? parts[0] + parts[1] / 60 : Number(value);
+    if (parts.length === 2) return /^\d+:\d{2}$/.test(value) && parts.every(Number.isFinite)
+      && parts[0] >= 0 && parts[1] >= 0 && parts[1] < 60 ? parts[0] + parts[1] / 60 : null;
+    const minutes = Number(value);
+    return Number.isFinite(minutes) && minutes >= 0 ? minutes : null;
   }
   if (key.includes('-')) {
+    if (!/^\d+-\d+$/.test(value.trim())) return null;
     const made = Number(value.split('-')[0]);
     return Number.isFinite(made) ? made : null;
   }
   const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
+  return Number.isFinite(parsed) && (parsed >= 0 || key === 'plusMinus') ? parsed : null;
 }
 
-export async function getNBAPlayerGameLogs(playerId: number | string): Promise<NBAGameLogEntry[]> {
-  const data = await espnNBAWebFetch<RawGameLogResponse>(`common/v3/sports/basketball/nba/athletes/${playerId}/gamelog`, {}, 900);
+export async function getNBAPlayerGameLogs(playerId: number | string, seasonYear?: number,
+  options: DurableNBAHistoryOptions = {}, collector?: NBAESPNCollector): Promise<NBAGameLogEntry[]> {
+  if (collector && options.asOf !== undefined) throw new Error('NBA_ESPN_CAPTURE_AS_OF_UNSUPPORTED');
+  const durable = collector ? null : await loadDurableNBAPlayerHistory(playerId, seasonYear, options);
+  if (durable !== null) return durable;
+  const path = `common/v3/sports/basketball/nba/athletes/${playerId}/gamelog`;
+  const params: Record<string, string> = seasonYear == null ? {} : { season: String(seasonYear) };
+  const data = collector ? await espnNBAWebFetch<RawGameLogResponse>(path, params, 900, collector)
+    : await espnNBAWebFetch<RawGameLogResponse>(path, params, 900);
+  return normalizeNBAPlayerGameLogs(data);
+}
+
+export function normalizeNBAPlayerGameLogs(data: RawGameLogResponse): NBAGameLogEntry[] {
   const names = data.names ?? [];
   const statsByEvent = new Map<string, NBAGameStatMap>();
   const phaseByEvent = new Map<string, { season: number | null; phase: NonNullable<NBAGameLogEntry['phase']>; round: string | null }>();
   for (const seasonType of data.seasonTypes ?? []) {
     const display = `${seasonType.displayName} ${seasonType.type ?? ''}`;
     if (/preseason|all-star/i.test(display)) continue;
-    const season = Number(display.match(/\b(\d{4})\b/)?.[1]);
+    const range = display.match(/\b(\d{4})-(\d{2}|\d{4})\b/);
+    const season = range ? (range[2].length === 4 ? Number(range[2]) : Math.floor(Number(range[1]) / 100) * 100 + Number(range[2]))
+      : Number(display.match(/\b(\d{4})\b/)?.[1]);
     const phase: NonNullable<NBAGameLogEntry['phase']> = /play.?in/i.test(display) ? 'PLAY_IN'
       : /postseason|playoffs/i.test(display) ? 'POSTSEASON'
         : /regular/i.test(display) ? 'REGULAR' : 'UNKNOWN';

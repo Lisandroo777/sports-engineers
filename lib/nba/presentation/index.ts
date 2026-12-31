@@ -6,6 +6,7 @@ export {
   type GameLineMarket,
   type GameLineSubject,
   type NBASeasonPhase,
+  type NBAMatchup,
   type PickPresentation,
   type PickPresentationInput,
   type PickPresentationInputSet,

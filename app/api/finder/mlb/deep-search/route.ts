@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
-import { runFinderDeepSearch, type FinderRunSummary } from '@/lib/finder/engine';
-import { resolveSlateDate } from '@/lib/dateModel';
+import { runFinderDeepSearch, type FinderRunSummary } from '../../../../../lib/finder/engine';
+import { resolveSlateDate } from '../../../../../lib/dateModel';
+import { withAutomaticOddsRefresh } from '../../../../../lib/odds/client';
+import { withPaidResearchAuthorization } from '../../../../../lib/odds/paidAuthorization';
 
 export const revalidate = 0;
 
@@ -9,6 +11,10 @@ const cacheByDate = new Map<string, { expires: number; data: FinderRunSummary }>
 const inFlightByDate = new Map<string, Promise<FinderRunSummary>>();
 
 export async function GET(request: Request) {
+  return withPaidResearchAuthorization(request, () => search(request));
+}
+
+async function search(request: Request) {
   const params = new URL(request.url).searchParams;
   const slateDate = resolveSlateDate(params.get('date'));
 
@@ -25,7 +31,7 @@ export async function GET(request: Request) {
 
   if (validationMaxGames != null || validationMaxCredits != null || preflight) {
     try {
-      const data = await runFinderDeepSearch(slateDate, { validationMaxGames, validationMaxCredits, preflight });
+      const data = await withAutomaticOddsRefresh(() => runFinderDeepSearch(slateDate, { validationMaxGames, validationMaxCredits, preflight }));
       return NextResponse.json({ data, cached: false, validationMode: true });
     } catch {
       return NextResponse.json({ error: 'Data unavailable.' }, { status: 502 });
@@ -39,7 +45,7 @@ export async function GET(request: Request) {
     }
     let inFlight = inFlightByDate.get(slateDate);
     if (!inFlight) {
-      inFlight = runFinderDeepSearch(slateDate).finally(() => { inFlightByDate.delete(slateDate); });
+      inFlight = withAutomaticOddsRefresh(() => runFinderDeepSearch(slateDate)).finally(() => { inFlightByDate.delete(slateDate); });
       inFlightByDate.set(slateDate, inFlight);
     }
     const data = await inFlight;

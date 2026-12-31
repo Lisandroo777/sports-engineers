@@ -1,8 +1,23 @@
 import { supportedClaim, claimKey } from './claims';
 import { timestamp } from './documents';
-import { validPlayer } from './identity';
+import { resolveIdentity, validPlayer } from './identity';
 import { sourceAllowsUrl, verifiedAuthor } from './sources';
 import type { IntelligenceInput, VerifiedClaim, Verification } from './types';
+
+function confirmedLineupNamesSupported(input: IntelligenceInput, claim: IntelligenceInput['claims'][number]): boolean {
+  if (claim.teamId == null || claim.playerIds.length !== 5 || new Set(claim.playerIds).size !== 5) return false;
+  const normalize = (value: string) => value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ').trim();
+  const excerpt = ` ${normalize(claim.evidence.excerpt)} `;
+  const teamId = claim.teamId;
+  return claim.playerIds.every(playerId => input.identities.some(identity => identity.espnId === playerId
+    && identity.teamId === teamId && validPlayer(playerId, teamId, input.target.startsAt, [identity])
+    && [identity.name, ...identity.aliases].some(name => {
+      const normalized = normalize(name);
+      return normalized.length > 0 && excerpt.includes(` ${normalized} `)
+        && resolveIdentity(name, teamId, input.target.startsAt, input.identities).playerId === playerId;
+    })));
+}
 
 export function verifyClaims(input: IntelligenceInput, cutoff: string): VerifiedClaim[] {
   const documents = new Map(input.documents.map(document => [document.revisionId, document]));
@@ -19,7 +34,14 @@ export function verifyClaims(input: IntelligenceInput, cutoff: string): Verified
       record.state = 'AFTER_CUTOFF'; reasons.push('Revision or review was not known by cutoff.'); results.push(record); continue;
     }
     if (!source || !sourceAllowsUrl(source, document.url) || !supportedClaim(claim, document)) reasons.push('Source ownership or exact supporting span unverified.');
+    if (source && source.teamIds.length > 0 && (claim.teamId == null || !source.teamIds.includes(claim.teamId))) reasons.push('Source authority does not cover the claimed team.');
     if (!timestamp(document.firstSeenAt) || !timestamp(document.fetchedAt) || !timestamp(document.publishedAt) || !timestamp(claim.reportedAt)) reasons.push('Exact publication/observation/report timestamps required.');
+    if ([document.updatedAt, claim.statementAt, claim.reviewedAt].some(value => value != null && !timestamp(value))) reasons.push('Invalid optional revision/statement/review timestamp.');
+    if (Date.parse(document.publishedAt ?? '') > Date.parse(document.firstSeenAt)
+      || Date.parse(document.firstSeenAt) > Date.parse(document.fetchedAt)
+      || Date.parse(document.updatedAt ?? document.publishedAt ?? '') > Date.parse(document.fetchedAt)
+      || Date.parse(claim.statementAt ?? claim.reportedAt ?? '') > Date.parse(claim.reportedAt ?? '')
+      || Date.parse(claim.reportedAt ?? '') > Date.parse(document.fetchedAt)) reasons.push('Publication/statement/report times contradict observation order.');
     if (document.issues.length) reasons.push(...document.issues);
     if (claim.gameId !== input.target.gameId || claim.teamId == null || ![input.target.homeTeamId, input.target.awayTeamId].includes(claim.teamId)) reasons.push('Exact target game/team applicability unverified.');
     if (!timestamp(claim.appliesFrom) || !timestamp(claim.appliesUntil) || Date.parse(input.target.startsAt) < Date.parse(claim.appliesFrom!) || Date.parse(input.target.startsAt) >= Date.parse(claim.appliesUntil!)) reasons.push('Claim does not cover target start in an explicit validity interval.');
@@ -32,6 +54,11 @@ export function verifyClaims(input: IntelligenceInput, cutoff: string): Verified
       if (numbers.some(number => !claim.evidence.excerpt.includes(number)) || /\bno\s+(?:minutes\s+)?restriction|\bnot\s+(?:on|under)\s+(?:a\s+)?(?:minutes\s+)?restriction/i.test(claim.evidence.excerpt)) reasons.push('Numeric restriction or negation not supported by the exact excerpt.');
     }
     if (claim.topic === 'LINEUP' && claim.qualifier === 'EXPLICIT' && /\b(?:not|isn.t|hasn.t)\s+(?:yet\s+)?(?:decided|confirmed|announced)/i.test(claim.evidence.excerpt)) reasons.push('Explicit lineup claim contradicts undecided/unconfirmed supporting text.');
+    if (claim.lineupLevel === 'OFFICIALLY_CONFIRMED' && (claim.topic !== 'LINEUP'
+      || !/\b(?:starting\s+(?:five|lineup|unit)|starters|starting\s+players)\b/i.test(claim.evidence.excerpt)
+      || /\b(?:projected|expected|probable|likely|anticipated|questionable|doubtful|inactive|bench|without|yesterday)\b/i.test(claim.evidence.excerpt)
+      || /\b(?:not|never|won't|will not|isn't|hasn't)\s+(?:be\s+)?(?:starting|playing|available)\b/i.test(claim.evidence.excerpt)
+      || !confirmedLineupNamesSupported(input, claim))) reasons.push('Confirmed lineup requires five uniquely identified players explicitly named in the supporting text.');
     if (claim.speaker) {
       if (!timestamp(claim.statementAt) || claim.speaker.eventDate !== claim.statementAt?.slice(0, 10) || claim.speaker.teamId !== claim.teamId
         || !claim.speaker.verifiedProfileUrl.startsWith('https://') || !timestamp(claim.speaker.verifiedAt) || Date.parse(claim.speaker.verifiedAt) > Date.parse(cutoff)) reasons.push('Speaker identity, statement time or interview context unverified.');

@@ -1,6 +1,7 @@
 import { ELITE_THRESHOLDS } from '../eliteResearchFilter';
 import type { ResearchCandidateRecord } from './session';
 import { getMarketMetadata } from '../../odds/types';
+import { isAllowedNBAAmericanOdds } from '../../nba/researchMarkets';
 
 export const PICK_TIERS = ['NUKE', 'ELITE', 'SHARP', 'EDGE', 'LEAN', 'PASS'] as const;
 export type PickTier = typeof PICK_TIERS[number];
@@ -53,7 +54,8 @@ export function classifyPickTier(candidate: ResearchCandidateRecord, sport?: str
   const sufficientHistory = (candidate.sampleSize ?? candidate.nflHistory?.gamesUsed ?? 0) >= 5;
   const requirements: Array<[string, boolean]> = [
     ['Current verified price', candidate.priceCurrent && ['LIVE', 'FRESH'].includes(candidate.priceFreshness)],
-    ['Official price floor', candidate.odds != null && candidate.odds >= -900],
+    [sport === 'nba' ? 'NBA price floor (-600 or better)' : 'Official price floor',
+      candidate.odds != null && (sport === 'nba' ? isAllowedNBAAmericanOdds(candidate.odds) : candidate.odds >= -900)],
     ['Supported primary market', !candidate.isAlternate && (!isNFL || !gates || gates.requiredDataPresent.passed)],
     ['At least five usable history observations', sufficientHistory],
     ['Projection supports the selected side', candidate.edge != null && candidate.edge > 0],
@@ -85,7 +87,8 @@ export function classifyPickTier(candidate: ResearchCandidateRecord, sport?: str
   const nukeRequirements: Array<[string, boolean]> = [
     ['Validated research score is exactly 100/100', tierScore === 100],
     ['DeepSide probability is at least 80%', candidate.trueProbability != null && candidate.trueProbability >= 80],
-    ['Best current American price is -400 or better', candidate.odds != null && candidate.odds >= -400],
+    [sport === 'nba' ? 'Best current American price is -600 or better' : 'Best current American price is -400 or better',
+      candidate.odds != null && (sport === 'nba' ? isAllowedNBAAmericanOdds(candidate.odds) : candidate.odds >= -400)],
     ['Positive EV and price edge', candidate.evPercent != null && candidate.evPercent > 0 && candidate.priceEdgePercent != null && candidate.priceEdgePercent > 0],
     ['Price is current and verified', candidate.priceCurrent && ['LIVE', 'FRESH'].includes(candidate.priceFreshness) && (!profile || gates?.currentPrice.passed === true)],
     ['Availability is verified acceptable', isNFL ? gates?.majorInjuryResolved.passed === true : candidate.injuryContext != null],

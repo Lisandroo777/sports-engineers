@@ -1,12 +1,28 @@
 'use client';
 
-import { NBA_MARKET_CATEGORIES, NBA_RESEARCH_MARKETS, nbaMarketAvailability, type NBAResearchFilter } from '../lib/nba/researchMarkets';
+import { NBA_MARKET_CATEGORIES, NBA_RESEARCH_MARKETS, nbaMarketAvailability, nbaResearchFilterError, type NBAResearchFilter } from '../lib/nba/researchMarkets';
 
 export function NBAResearchMarketFilter({ value, onChange, disabled }: {
   value: NBAResearchFilter; onChange: (next: NBAResearchFilter) => void; disabled: boolean;
 }) {
   const selected = new Set(value.marketIds ?? NBA_RESEARCH_MARKETS.map(entry => entry.id));
+  const error = nbaResearchFilterError(value);
   return <fieldset disabled={disabled} className="min-w-0 space-y-3 text-left disabled:opacity-60">
+    <div className="grid min-w-0 gap-3 sm:grid-cols-3">
+      <label className="min-w-0 space-y-1 text-xs text-slate-300">Player name
+        <input type="text" maxLength={120} value={value.playerName ?? ''} placeholder="All players" autoComplete="off"
+          onChange={event => onChange({ ...value, playerName: event.target.value })}
+          className="block min-h-9 w-full min-w-0 rounded-md border border-white/10 bg-[#050b18] px-3 text-white" />
+      </label>
+      {(['minOdds', 'maxOdds'] as const).map(field => <label key={field} className="min-w-0 space-y-1 text-xs text-slate-300">
+        {field === 'minOdds' ? 'Minimum American odds' : 'Maximum American odds'}
+        <input type="text" inputMode="text" value={value[field] ?? ''} placeholder={field === 'minOdds' ? '-150' : '+150'}
+          aria-invalid={Boolean(error)} aria-describedby={error ? 'nba-filter-error' : undefined}
+          onChange={event => onChange({ ...value, [field]: event.target.value })}
+          className="block min-h-9 w-full min-w-0 rounded-md border border-white/10 bg-[#050b18] px-3 text-white" />
+      </label>)}
+    </div>
+    {error && <p id="nba-filter-error" role="alert" className="text-xs text-amber-200">{error}</p>}
     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
       <span className="text-xs text-slate-300">{value.marketIds == null ? 'All Markets' : `${selected.size} markets selected`}</span>
       <div className="flex gap-4 text-xs font-semibold text-cyan-300">

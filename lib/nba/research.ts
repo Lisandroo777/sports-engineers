@@ -61,7 +61,7 @@ export function buildNBAEliteCandidate(candidate: NBAResearchCandidate): EliteCa
     gameContextAvailable: candidate.logs.length > 0,
     // Real opponent-context evidence when the slate-level cache found supported metrics for this
     // game's opponent; otherwise stays unsupported below — never scored as "missing" evidence.
-    opponentPersonnelAvailable: candidate.opponentContextAvailable === true,
+    opponentPersonnelAvailable: false,
     marketConfirmationAvailable: candidate.line != null,
     statusKnown,
     lastUpdatedAt: candidate.lastUpdatedAt,
@@ -69,7 +69,7 @@ export function buildNBAEliteCandidate(candidate: NBAResearchCandidate): EliteCa
     marketSupport: candidate.marketSupport === 'full' ? 'SUPPORTED' : candidate.marketSupport === 'partial' ? 'PARTIAL' : 'UNAVAILABLE',
     // projectionAgreement can never be genuinely evaluated (no second projection source anywhere).
     // opponentPersonnel is only unsupported when no real opponent-context evidence was found.
-    unsupportedSignals: candidate.opponentContextAvailable === true ? ['projectionAgreement'] : ['projectionAgreement', 'opponentPersonnel'],
+    unsupportedSignals: ['projectionAgreement', 'opponentPersonnel'],
   };
 }
 

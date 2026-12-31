@@ -1,6 +1,81 @@
+import { isAllowedNBAAmericanOdds } from '../lib/nba/researchMarkets';
+
 export interface ResearchScope {
   sport: string;
   date: string;
+}
+
+export function savedNBAResearchAccess(researchSessionId: string,
+  location: Pick<Location, 'search' | 'hash'> | undefined = typeof window === 'undefined' ? undefined : window.location): string | null {
+  if (!location || new URLSearchParams(location.search).get('researchSessionId') !== researchSessionId) return null;
+  return new URLSearchParams(location.hash.replace(/^#/, '')).get('researchAccess') || null;
+}
+
+export interface SavedNBAResearchPage {
+  mode: 'SAVED_SNAPSHOT';
+  snapshotAt: string;
+  priceStatus: 'EXPIRED';
+  researchSessionId: string;
+  date: string;
+  page: number;
+  pageSize: number;
+  exactTotal: number;
+  hasMore: boolean;
+  historicalModelEstimates?: boolean;
+  archivedCandidateCount?: number;
+  sort: 'BEST' | 'MOST_LIKELY' | 'BEST_VALUE';
+  lowThreshold: boolean;
+  straightOnly: boolean;
+  nbaPresentation: import('../lib/nba/presentation').PickPresentation;
+}
+
+export function isSavedNBAResearchPage(value: unknown, requested: { researchSessionId: string; date: string; page: number; pageSize: number }): value is SavedNBAResearchPage {
+  if (!value || typeof value !== 'object') return false;
+  const payload = value as SavedNBAResearchPage;
+  return payload.mode === 'SAVED_SNAPSHOT' && payload.priceStatus === 'EXPIRED'
+    && typeof payload.snapshotAt === 'string' && Number.isFinite(Date.parse(payload.snapshotAt))
+    && payload.researchSessionId === requested.researchSessionId && payload.date === requested.date
+    && payload.page === requested.page && payload.pageSize === requested.pageSize
+    && Number.isSafeInteger(payload.exactTotal) && payload.exactTotal >= 0
+    && typeof payload.hasMore === 'boolean'
+    && ['BEST', 'MOST_LIKELY', 'BEST_VALUE'].includes(payload.sort ?? '')
+    && typeof payload.lowThreshold === 'boolean' && typeof payload.straightOnly === 'boolean'
+    && payload.nbaPresentation?.schemaVersion === 'deepside-nba-pick-presentation/1'
+    && Array.isArray(payload.nbaPresentation.picks) && payload.nbaPresentation.picks.length <= requested.pageSize
+    && payload.nbaPresentation.picks.every(pick => pick?.pricing?.quoteStatus === 'EXPIRED');
+}
+
+export interface CurrentNBAResearchPage {
+  publicationMode: 'CURRENT_DURABLE_RESEARCH';
+  researchSessionId: string;
+  date: string;
+  page: number;
+  pageSize: number;
+  exactTotal: number;
+  hasMore: boolean;
+  diagnostics?: import('./NBAPresentationCards').NBAResearchPageDiagnostics;
+  nbaPresentation: import('./NBAPresentationCards').NBAClientPresentation;
+}
+
+export function isCurrentNBAResearchPage(value: unknown, requested: { researchSessionId: string; date: string; page: number; pageSize: number }): value is CurrentNBAResearchPage {
+  if (!value || typeof value !== 'object') return false;
+  const payload = value as CurrentNBAResearchPage;
+  return payload.publicationMode === 'CURRENT_DURABLE_RESEARCH'
+    && payload.researchSessionId === requested.researchSessionId && payload.date === requested.date
+    && payload.page === requested.page && payload.pageSize === requested.pageSize
+    && Number.isSafeInteger(payload.exactTotal) && payload.exactTotal >= 0
+    && typeof payload.hasMore === 'boolean'
+    && payload.nbaPresentation?.schemaVersion === 'deepside-nba-pick-presentation/1'
+    && payload.nbaPresentation.outcome === 'RESEARCH_ONLY'
+    && Array.isArray(payload.nbaPresentation.recommendedCandidateIds)
+    && payload.nbaPresentation.recommendedCandidateIds.length === 0
+    && Array.isArray(payload.nbaPresentation.picks) && payload.nbaPresentation.picks.length <= requested.pageSize
+    && payload.nbaPresentation.picks.every(pick => pick?.pricing && isAllowedNBAAmericanOdds(pick.pricing.americanOdds));
+}
+
+export function shouldRestoreResearchScope(saved: ResearchScope, requested: Partial<ResearchScope>): boolean {
+  return (requested.sport == null || saved.sport.toUpperCase() === requested.sport.toUpperCase())
+    && (requested.date == null || saved.date === requested.date);
 }
 
 export interface ResearchEvidence {

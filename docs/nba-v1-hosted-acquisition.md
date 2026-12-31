@@ -1,0 +1,15 @@
+# V1 hosted acquisition
+
+`createV1HostedAcquisition` is an internal server service. It is not a route, a server action, an automatic job, or an authorization UI. Nothing invokes it automatically.
+
+The trusted server must supply an immutable private archive, credentials, provider transports and an authorization callback. The callback must obtain the user's explicit approval of the presented preflight and return a separately issued signed NBA operator grant for exactly that scope. Signing a grant is not itself evidence that a user approved it. Do not expose the factory or treat caller-supplied preflight, archive, transports, credentials or authorization callbacks as trusted.
+
+The caller supplies a unique run UUID before starting, together with a separately authorized zero-credit discovery request and the requested date, game and markets. The service captures discovery, builds preflight from verified discovery and fresh server-side evidence, obtains the signed grant, then repeats preflight and refuses changed scope or game identity. The existing Redis odds cache is read strictly; a corrupt, expiring or unavailable record is not a cache miss.
+
+The service archives the signed canonical bundle and original plan, stores a permanent Redis manifest keyed by the run UUID, creates a run reference, reserves the shared V1 budget and claims the exact dispatch. It archives the original provider response through the discoverable receipt archive, captures the reference, settles the actual cost in the authoritative ledger, verifies that settlement, and only then marks the reference settled. The original archived receipt is independently validated before success is returned. No shared odds cache is written.
+
+The bundle contains a short-lived bearer grant and must remain private. Redis and archive storage must be durable, access-controlled, non-evicting and protected against deletion, expiry and outside writes. The service uses the same configured Redis adapter as the ledger. These requirements are not established by this module or by synthetic tests.
+
+Every failure is no-retry. An interrupted or uncertain reservation remains held; a captured response without a trustworthy cost is accounted as unknown and is not marked settled. The manifest, receipt candidate and run reference can identify retained evidence, but an interrupted run is not automatically reconciled or redispatched. In particular, a lost archive acknowledgement may leave a candidate whose object is absent; a lost settlement acknowledgement may leave a captured reference even though the ledger is settled. Reconciliation requires independently verifying the archived bytes and authoritative ledger; absence or uncertainty is not permission to dispatch again.
+
+The integration test uses synthetic provider responses and an isolated Redis server with no TCP listener. It does not validate production credentials, archive configuration, human authorization, live provider behavior or operational readiness.

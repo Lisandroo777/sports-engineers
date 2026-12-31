@@ -1,6 +1,7 @@
 // Leakage-safe NBA V2 early-season calibration backtest using free ESPN game logs. Run: node scripts/nba-v2/backtest.mjs
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { projectNBAEarlySeason, NBA_V2_MODEL_VERSION, NBA_V2_PARAMETERS } from '../../lib/nba/prediction/v2/earlySeason.ts';
+import { marketProjectionMetrics } from './marketProjectionMetrics.mjs';
 
 const TARGET_SEASON = 2026; // ESPN season=2026 is 2025-26
 const PRIOR_SEASON = 2025;
@@ -68,7 +69,7 @@ await pool([...playerIds], 6, async playerId => {
       if (projection.status !== 'AVAILABLE') continue;
       const baselineOver = (recent.filter(row => row.value > line).length + 1) / (recent.length + 2);
       predictions.push({ market, gameIndex: index, holdout: Number(playerId) % 2 === 1, probability: projection.overProbability, baseline: baselineOver,
-        outcome: game.stat[key] > line ? 1 : 0, error: Math.abs(projection.expectedStat - game.stat[key]) });
+        outcome: game.stat[key] > line ? 1 : 0, error: Math.abs(projection.expectedStat - game.stat[key]) , signedError: projection.expectedStat - game.stat[key] });
     }
   }
 });
@@ -86,6 +87,8 @@ const calibrationError = bins.reduce((sum, bin) => sum + (bin.count ? bin.count 
 const metrics = { predictions: predictions.length, players: playerIds.size, leakageViolations,
   brier: brier('probability'), baselineBrier: brier('baseline'), logLoss: logLoss('probability'), baselineLogLoss: logLoss('baseline'),
   expectedCalibrationError: calibrationError, meanAbsoluteError: predictions.reduce((sum, row) => sum + row.error, 0) / predictions.length,
+  rootMeanSquaredError: Math.sqrt(predictions.reduce((sum, row) => sum + row.signedError ** 2, 0) / predictions.length),
+  predictionBias: predictions.reduce((sum, row) => sum + row.signedError, 0) / predictions.length,
   byMarket: Object.fromEntries(Object.keys(MARKETS).map(market => { const rows = predictions.filter(row => row.market === market);
     return [market, { count: rows.length, brier: rows.reduce((sum, row) => sum + (row.probability - row.outcome) ** 2, 0) / rows.length }]; })) };
 const calibrationPassed = metrics.predictions >= GATE.minimumPredictions && leakageViolations === 0

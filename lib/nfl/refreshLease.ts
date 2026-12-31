@@ -3,6 +3,7 @@ import { mkdir, open, unlink, stat, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 async function redis(command: Array<string | number>): Promise<unknown> {
+  if (process.env.VERCEL_ENV === 'preview') throw new Error('NFL refresh lease is disabled in Preview until namespace isolation is verified.');
   const url = process.env.KV_REST_API_URL?.trim() || process.env.UPSTASH_REDIS_REST_URL?.trim();
   const token = process.env.KV_REST_API_TOKEN?.trim() || process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
   const response = await fetch(url!, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(command), signal: AbortSignal.timeout(5000) });
@@ -13,6 +14,7 @@ async function redis(command: Array<string | number>): Promise<unknown> {
 }
 
 export async function withNFLRefreshLease<T>(key: string, operation: () => Promise<T>): Promise<T> {
+  if (process.env.VERCEL_ENV === 'preview') throw new Error('NFL refresh lease is disabled in Preview until namespace isolation is verified.');
   const id = createHash('sha256').update(key).digest('hex');
   const owner = randomUUID();
   const durable = Boolean((process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL) && (process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN));

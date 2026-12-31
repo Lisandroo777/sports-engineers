@@ -3,6 +3,7 @@ import { resolveDateFromText } from '../lib/ai/dateResolver';
 import { parseNFLRequestScope, nflNameMatches } from '../lib/ai/agent/nflRequestScope';
 import type { ResearchCandidateRecord } from '../lib/ai/agent/session';
 import { getNFLUnsupportedFieldGoalConcept } from '../lib/nfl/oddsTypes';
+import { parseNBARequestScope } from '../lib/nba/prediction/gameLines/requestScope';
 
 export interface BettingIntent {
   sport: SupportedSport | null;
@@ -68,12 +69,17 @@ export function emptyIntent(): BettingIntent {
     linePreference: null, combinationIntent: false, comparisonIntent: false, explanationIntent: false, followUpIntent: false,
     referenceIds: [], pregameOnly: true, action: 'PICKS', clarification: null, unsupportedMarket: null, changedDimensions: [] };
 }
-export function interpretBettingIntent(query: string, candidates: ResearchCandidateRecord[] = [], previous?: BettingConversation | null, sportHint?: SupportedSport | null): BettingIntent {
+export function interpretBettingIntent(query: string,
+  candidates: ReadonlyArray<Pick<ResearchCandidateRecord, 'candidateId' | 'player' | 'marketKey' | 'gameId'>> = [],
+  previous?: BettingConversation | null, sportHint?: SupportedSport | null): BettingIntent {
   const text = query.toLowerCase().replace(/[’]/g, "'")
     .replace(/([a-z])[-\u2010-\u2013](?=[a-z])/g, '$1 ')
     .replace(/(\d)-(?=(?:man|leg)\b)/g, '$1 ');
   const explicitSport = detectSport(text);
   const scope = parseNFLRequestScope(query);
+  const nbaScope = explicitSport === 'nba' || explicitSport == null && (sportHint === 'nba' || previous?.intent.sport === 'nba');
+  const nbaRequestScope = nbaScope ? parseNBARequestScope(query) : null;
+  const playerQuery = nbaRequestScope?.inclusionText ?? query;
   const explicitDate = /\b(?:today|tonight|tomorrow|yesterday|sunday|monday|tuesday|wednesday|thursday|friday|saturday|\d{4}-\d{2}-\d{2})\b/.test(text) ? resolveDateFromText(text)?.resolvedDate ?? null : null;
   const fresh = !previous || explicitSport != null && explicitSport !== previous.intent.sport
     || explicitDate != null && previous.intent.date != null && explicitDate !== previous.intent.date
@@ -90,18 +96,22 @@ export function interpretBettingIntent(query: string, candidates: ResearchCandid
   intent.unsupportedMarket = null;
   intent.action = intent.comparisonIntent ? 'COMPARE' : intent.explanationIntent ? 'EXPLAIN' : 'PICKS';
   const set = <Key extends keyof BettingIntent>(key: Key, value: BettingIntent[Key]) => { intent[key] = value; intent.changedDimensions.push(key); };
-  set('sport', explicitSport ?? intent.sport ?? (scope.teams.length || /\b(?:qb|quarterback|nfl|football|saints|falcons|bijan|olave|shough)\b/.test(text) ? 'nfl' : sportHint ?? null));
+  set('sport', explicitSport ?? intent.sport ?? (nbaScope ? 'nba'
+    : scope.teams.length || /\b(?:qb|quarterback|nfl|football|saints|falcons|bijan|olave|shough)\b/.test(text) ? 'nfl' : sportHint ?? null));
   if (explicitDate) set('date', explicitDate);
   const names = [...new Set(candidates.map((row) => row.player))];
-  const mentioned = names.filter((name) => name.split(' ').filter((token) => token.length >= 3).some((token) => new RegExp(`\\b${token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(query)) || text.includes(name.toLowerCase()));
-  const playerPrefix = query.match(/\b(?:anything|plays?|props?|picks?)\s+(?:for|on)\s+([a-z][a-z .'-]+?)(?:[?!]|$)/i)?.[1]
-    ?? query.match(/\b(?:why do you like|what do you like for|go deeper on|best)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)(?:\s+(?:play|props?|pick)|[?!]|$)/i)?.[1]
-    ?? query.match(/^([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\s+props?\b/i)?.[1];
+  const mentioned = names.filter((name) => name.split(' ').filter((token) => token.length >= 3).some((token) => new RegExp(`\\b${token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(playerQuery)) || playerQuery.toLowerCase().includes(name.toLowerCase()));
+  const playerPrefix = playerQuery.match(/\b(?:anything|plays?|props?|picks?)\s+(?:for|on)\s+([a-z][a-z .'-]+?)(?:[?!]|$)/i)?.[1]
+    ?? playerQuery.match(/\b(?:why do you like|what do you like for|go deeper on|best)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)(?:\s+(?:play|props?|pick)|[?!]|$)/i)?.[1]
+    ?? playerQuery.match(/^([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\s+props?\b/i)?.[1];
   if (mentioned.length) set('players', mentioned);
-  else if (playerPrefix && !/\b(?:this|one|two|three|four|five|first|second|third|game|tonight|today|me|nfl|football|the|some|best|plays|props|picks|passing|receiving|rushing|qb|rb|wr|te)\b/i.test(playerPrefix)) set('players', [playerPrefix.trim()]);
-  else if (/^(?:best|top|show|find)\s/i.test(query) && /\bprops?\b/i.test(query) && scope.playerQuery) set('players', [scope.playerQuery]);
-  if (scope.teams.length) { set('teams', scope.teams); set('games', []); }
-  else if (/\batlanta\b/.test(text) || /\bnew orleans\b/.test(text)) { set('teams', [ ...(/\batlanta\b/.test(text) ? ['Atlanta Falcons'] : []), ...(/\bnew orleans\b/.test(text) ? ['New Orleans Saints'] : []) ]); set('sport', 'nfl'); }
+  else if (playerPrefix && !/\b(?:this|one|two|three|four|five|first|second|third|game|tonight|today|me|nfl|football|the|some|best|plays|props|picks|passing|receiving|rushing|qb|rb|wr|te)\b/i.test(playerPrefix)
+    && !(nbaScope && /\b(?:nba|basketball)\b/i.test(playerPrefix))) set('players', [playerPrefix.trim()]);
+  else if (!nbaScope && /^(?:best|top|show|find)\s/i.test(query) && /\bprops?\b/i.test(query) && scope.playerQuery) set('players', [scope.playerQuery]);
+  const nbaTeams = nbaRequestScope?.includedTeams ?? [];
+  if (nbaTeams.length) { set('teams', nbaTeams); set('games', []); }
+  else if (!nbaScope && scope.teams.length) { set('teams', scope.teams); set('games', []); }
+  else if (!nbaScope && (/\batlanta\b/.test(text) || /\bnew orleans\b/.test(text))) { set('teams', [ ...(/\batlanta\b/.test(text) ? ['Atlanta Falcons'] : []), ...(/\bnew orleans\b/.test(text) ? ['New Orleans Saints'] : []) ]); set('sport', 'nfl'); }
   const marketRules: Array<[RegExp, string[]]> = [
     ...(intent.sport === 'nfl' ? [[/\b(?:fgs?|field[\s-]*goals?|kicking[\s-]*points?|kickers?)\b/, scope.marketKeys ?? []] as [RegExp, string[]]] : []),
     [/\breceptions?\b/, ['player_receptions']], [/\breceiving\s+(?:yards?|lines?)\b/, ['player_reception_yds']],
@@ -194,6 +204,10 @@ export function interpretBettingIntent(query: string, candidates: ResearchCandid
     intent.unsupportedMarket = getNFLUnsupportedFieldGoalConcept(query);
     set('markets', []);
     intent.clarification = scope.clarification;
+    intent.action = 'CLARIFY';
+  }
+  if (nbaRequestScope?.clarification) {
+    intent.clarification = nbaRequestScope.clarification;
     intent.action = 'CLARIFY';
   }
   return intent;

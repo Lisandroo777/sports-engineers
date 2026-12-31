@@ -1,2225 +1,1085 @@
 "use client";
 
 import Link from "next/link";
-import { Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
-import { AppSidebar } from "../../components/AppSidebar";
-import { NBAResearchMarketFilter } from '../../components/NBAResearchMarketFilter';
-import { NBAHistoricalDemo } from '../../components/NBAHistoricalDemo';
-import { DEFAULT_NBA_RESEARCH_FILTER, normalizeNBAResearchFilter, type NBAResearchFilter } from '../../lib/nba/researchMarkets';
-import { classifyResearchFailure, ResearchStorageUnavailablePanel } from "../../components/aiResearchOutcome";
-import { canReuseResearchEvidence, captureResearchEvidence, classifyEvidenceFreshness, isRecoverableResearchFailure, recoverResearchEvidence, resolveRecoverySessionId, type ResearchScope, type ResearchSnapshot } from "../../components/researchRecovery";
-import { withResponseDisplayRanks } from "../../components/aiRecommendationOrder";
-import { FuturisticBackground } from "../../components/FuturisticBackground";
-import { MobileBottomNav } from "../../components/MobileBottomNav";
-import { DeepSideLogo } from "../../components/DeepSideLogo";
-import { NewsUnavailablePanel } from "../../components/NewsUnavailablePanel";
-import { PlayerAvatar } from "../../components/PlayerAvatar";
+import Image from "next/image";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { PlayerHeadshot } from "../../components/PlayerHeadshot";
-import { TeamLogo } from "../../components/TeamLogo";
-import { NFLHistorySummary } from "../../components/NFLHistorySummary";
-import { NFLSlateSummary } from "../../components/NFLSlateSummary";
-import { NFLParticipationSummary } from "../../components/NFLParticipationSummary";
-import type { NFLInjuryContext } from "../../lib/nfl/injuries";
-import { NFLSportsbookPrices } from "../../components/NFLSportsbookPrices";
-import type { NFLSportsbookPrice } from "../../lib/nfl/underlyingPlays";
-import { nflMatchupLabel } from "../../lib/nfl/matchupLabel";
-import type { NFLCorrelationGroup } from "../../lib/nfl/correlation";
-import type { NFLSlateLedger } from "../../lib/nfl/slateLedger";
-import type { NFLMarketHistory } from "../../lib/nfl/history";
-import type { NFLResearchProfile } from "../../lib/nfl/researchModel";
-import type { NBAProjectionResult } from "../../lib/nba/prediction/types";
-import type { GameRecommendation, ModeledGameResearch } from "../../lib/nba/prediction/gameLines/recommendations";
-import { NBAGameRecommendationCard, NBAModeledGameResearch } from "../../components/NBAGameRecommendationCard";
-import { NBAPresentationCards, type NBAClientPresentation } from "../../components/NBAPresentationCards";
-import { MLBContextFacts, MLBGameCoverage, MLBMarketResearch, type MLBGameMarketResearch } from "../../components/MLBMarketResearch";
-import { NFLKickingResearch } from "../../components/NFLKickingResearch";
-import type { MLBResearchContext } from "../../lib/mlb/researchContext";
-import type { PickTier } from "../../lib/ai/agent/pickTiers";
-import { getResearchHref } from "../../lib/researchHref";
-import { resolveSlateDate, todaySlateDate, tomorrowSlateDate, presetForSlateDate } from "../../lib/dateModel";
-import { type AiResult, type AiSearchCriteria } from "../../lib/ai";
-import { analyzePickCandidate, finderResultToEliteCandidate } from "../../lib/ai/eliteResearchFilter";
-import type { FinderRunSummary } from "../../lib/finder/engine";
-import type { NFLCandidate } from "../../lib/finder/nflEngine";
-import { formatDisplayDate, resolveDateFromText } from "../../lib/ai/dateResolver";
-import { detectSport } from "../../lib/ai/sportResearchAdapters";
+import { NBAOperatorSession } from "../../components/NBAOperatorSession";
+import { rankDeepside2Research } from "../../lib/nba/deepside2/researchRanking";
+import type { Deepside2GameResearchPrice } from "../../lib/nba/deepside2/gameResearchPricing";
+import { validDeepside2GameResearchPrice } from "../../lib/nba/deepside2/gameResearchValidation";
+import { NBA_TEAM_ABBREVIATIONS } from "../../lib/nba/teamAbbreviations";
+import { DEEPSIDE2_RETAINED_HISTORICAL_RESULT } from "../../lib/nba/deepside2/retainedHistoricalResult";
+import { SavedNBAResearchHistory } from "../../components/NBAPresentationCards";
 
-
-// ─── constants ────────────────────────────────────────────────────────────────
-
-const SECONDARY_SUGGESTIONS = [
-  { label: "Highest Confidence", query: "Show me 5 high confidence MLB props 80%+" },
-  { label: "Best Overs", query: "Find 5 strong over props" },
-  { label: "Best Unders", query: "Find 5 strong under props" },
-  { label: "Pitcher Strikeouts", query: "Find pitcher strikeout props with favorable matchups" },
-];
-
-const RISK_STYLES = {
-  LOW: "border-emerald-500/40 bg-emerald-500/10 text-emerald-400",
-  MEDIUM: "border-amber-500/40 bg-amber-500/10 text-amber-400",
-  HIGH: "border-rose-500/40 bg-rose-500/10 text-rose-400",
+const ENDPOINT = "/api/nba/deepside2/research";
+const STORAGE_KEY = "deepside2.nba.research.job";
+const TABS = [
+  ["BEST", "Best"],
+  ["MOST_LIKELY", "Most likely"],
+  ["BEST_VALUE", "Best value"],
+  ["LOW_THRESHOLD", "Low threshold"],
+  ["STRAIGHTS", "Straights"],
+] as const;
+type ViewKey = (typeof TABS)[number][0];
+const LIVE_TABS = TABS;
+type LiveViewKey = (typeof LIVE_TABS)[number][0];
+type Status = "QUEUED" | "RUNNING" | "COMPLETED" | "FAILED";
+type Source = { provider: string; url: string | null; updatedAt: string | null };
+type Evidence = { detail: string; state: string; metric?: string; capturedValue?: string | null; sourceRefs: Source[]; missingReasons: string[] };
+type Card = {
+  id: string; player: string; playerId: number; team: string; opponent: string; market: string; side: string;
+  line: number; book: string; americanOdds: number; projectedStat: number; probability: number;
+  pushProbability: number; capturedExpectedValuePercent: number; hypotheticalExpectedValuePercent: number | null;
+  sampleSize: number; reliability: string; explanations: string[]; contextMissing: string[];
+  evidence: Evidence[]; evidenceCount: number; evidenceKey?: string; lowThreshold: boolean;
+  result: { status: string; grade: string | null; actual: number | null; reason: string | null; sourceUrl: string | null; sportsbookSettlement: "UNVERIFIED" };
+};
+type View = {
+  sort: ViewKey; status: "HISTORICAL_ONLY"; current: false; validated: false; prospectivePrediction: false; oddsExpired: true; modelBindingVerified: false;
+  quoteReceiptAuthenticated: false; sportsbookSettlement: "UNVERIFIED"; cards: Card[];
+  dataDate: string; capturedAt: string; candidateCount: number; displayedCandidateCount: number;
+  excludedByOddsRestriction: number; limitations: string[];
+};
+type Job = {
+  jobId: string; mode: "HISTORICAL_ONLY" | "LIVE_RESEARCH"; status: Status; phase: string; revision: number; targetDate: string | null;
+  results?: { schema: string; views: Record<Exclude<ViewKey, "STRAIGHTS">, View> & Partial<Record<"STRAIGHTS", View>>;
+    evidenceSets?: Record<string, Evidence[]> };
+  liveResearch?: LiveResearch;
+  pricingRefresh?: "PENDING" | "FAILED" | "UNAVAILABLE";
+};
+type StoredResearch = { version: 1; jobId: string; query: string; targetDate?: string };
+type LiveResearch = {
+  schema: string; status: "RESEARCH_ONLY" | "PARTIAL" | "SOURCE_UNAVAILABLE" | "NO_ELIGIBLE_GAMES";
+  targetDate: string; capturedAt: string; sourceCaptureCount: number; scheduleFailureCode: string | null;
+  gameCount: number; games: LiveGame[]; marketCoverage: LiveMarketCoverage[];
+  expiredPriceCount?: number;
+  rankedPlays: []; limitations: string[];
+};
+type LiveGame = {
+  gameId: string; matchup: string; tipoff: string; status: "RESEARCHED" | "PARTIAL" | "EXPIRED" | "UNAVAILABLE";
+  teams?: { away: { id: number; abbreviation: string }; home: { id: number; abbreviation: string } };
+  contextFailureCode: string | null; teamFailures: string[];
+  sources: { provider: string; url: string; sha256: string; capturedAt: string }[];
+  playerCount: number;
+  gamePricedResearch?: Deepside2GameResearchPrice[];
+  playerMarkets: {
+    playerId: number; playerName: string; teamId: number;
+    evidence: LiveEvidence[];
+    markets: LivePlayerMarket[];
+  }[];
+  gameModel: {
+    version: string; validationStatus: "UNVALIDATED"; sourceBinding: null; status: string;
+    projectedHomeScore: number | null; projectedAwayScore: number | null; projectedMargin: number | null;
+    projectedTotal: number | null; homeWinProbability: number | null; risks: string[];
+  } | null;
+};
+type LiveEvidence = {
+  id: string; kind: string; state: string; metric: string; value: unknown; detail: string; missingReasons: string[];
+  sourceRefs: { provider: string; url: string; fetchedAt: string; freshness: string; sha256: string | null }[];
+};
+type LivePlayerMarket = {
+  id: string; market: string; label: string; projection: number | null; uncertainty: number | null;
+  expectedMinutes: number | null; sampleSize: number; usableSampleSize: number; reliability: string;
+  reasons: string[]; modelBinding: { revision: string; sourceHash: string; runtimeHash: string; inputHash: string; outputHash: string } | null;
+  probabilities: null; expectedValuePercent: null; classification: "UNVALIDATED_RESEARCH";
+  pricedResearch?: LivePrice[];
+};
+type LivePrice = {
+  line: number; direction: "over" | "under"; americanOdds: number; sportsbook: string;
+  quoteTimestamp: string; observedAt: string; expiresAt: string; providerTipoff?: string; receiptHash: string;
+  probabilities: { over: number; under: number; push: number } | null; expectedValuePercent: number | null;
+  modelBinding: { revision: string; sourceHash: string; runtimeHash: string; inputHash: string; outputHash: string };
+  sourceStatus: "VERIFIED_AT_CAPTURE"; validationStatus: "UNVALIDATED";
+};
+type LiveMarketCoverage = {
+  id: string; status: "CONNECTED" | "PARTIAL" | "NO_DATA"; researchedCandidates: number;
+  modelValidation: "UNVALIDATED"; quoteAcquisition: "NOT_AUTHORIZED"; ranking: "DISABLED"; publication: "DISABLED";
 };
 
-const PICK_TIER_STYLES: Record<PickTier, { badge: string; label: string; border: string; accent: string }> = {
-  NUKE: { badge: 'border-amber-300/70 bg-amber-300/15 text-amber-200', label: 'text-amber-200', border: 'border-amber-300/55 shadow-[0_0_24px_rgba(251,191,36,0.10)]', accent: 'text-amber-200' },
-  ELITE: { badge: 'border-emerald-400/40 bg-emerald-400/10 text-emerald-300', label: 'text-emerald-300', border: 'border-emerald-400/30', accent: 'text-emerald-300' },
-  SHARP: { badge: 'border-cyan-400/35 bg-cyan-400/10 text-cyan-200', label: 'text-cyan-200', border: 'border-cyan-400/25', accent: 'text-cyan-200' },
-  EDGE: { badge: 'border-sky-400/30 bg-sky-400/8 text-sky-200', label: 'text-sky-200', border: 'border-sky-400/20', accent: 'text-sky-200' },
-  LEAN: { badge: 'border-white/15 bg-white/5 text-slate-300', label: 'text-slate-300', border: 'border-white/10', accent: 'text-slate-200' },
-  PASS: { badge: 'border-rose-400/25 bg-rose-400/5 text-rose-200', label: 'text-rose-200', border: 'border-rose-400/20', accent: 'text-slate-300' },
-};
-
-type SearchMode = "quick" | "deep" | "builder";
-type FinderStatus = 'IDLE' | 'LOADING' | 'SLATE_COMPLETE' | 'EVENT_LIST_REQUIRED' | 'SPORTSBOOK_DATA_REQUIRED' | 'SPORTSBOOK_UNAVAILABLE' | 'RESEARCHING' | 'NO_ELITE_RESULTS' | 'RESULTS' | 'ERROR'
-  | 'DATA_UNAVAILABLE' | 'TEMP_UNAVAILABLE' | 'CONNECTION_ERROR' | 'CLARIFY' | 'ANSWER' | 'RESEARCH_INCOMPLETE' | 'MLB_GAME_RESEARCH' | 'STORAGE_UNAVAILABLE';
-
-const SEARCH_TOOLS = new Set(['get_sportsbook_candidates', 'rank_candidates', 'run_elite_filter']);
-
-/** Maps an internal tool status to the user-facing state; raw codes never reach the UI. */
-function classifyLoadFailure(status: string): FinderStatus {
-  if (status === 'RESEARCH_INCOMPLETE') return 'RESEARCH_INCOMPLETE';
-  if (status === 'PROVIDER_ERROR') return 'CONNECTION_ERROR';
-  if (status === 'SLATE_COMPLETE') return 'SLATE_COMPLETE';
-  if (status === 'NO_CANDIDATES' || status === 'NO_ELITE_RESULTS') return 'NO_ELITE_RESULTS';
-  if (status === 'INVALID_DATE') return 'CLARIFY';
-  if (['SPORTSBOOK_DATA_REQUIRED', 'PAID_REFRESH_NOT_AUTHORIZED', 'RESERVE_BLOCKED', 'BUDGET_LIMITED'].includes(status)) return 'TEMP_UNAVAILABLE';
-  return 'DATA_UNAVAILABLE';
+const record = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const JOB_ID = /^[a-f0-9]{64}$/;
+const NBA_SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+function linkedNBAResearch(search: string): { sessionId: string; date: string } | null {
+  const params = new URLSearchParams(search);
+  const sessionId = params.get("researchSessionId");
+  const date = params.get("date");
+  return params.get("sport")?.toLowerCase() === "nba" && sessionId && NBA_SESSION_ID.test(sessionId)
+    && date && /^\d{4}-\d{2}-\d{2}$/.test(date)
+    && Number.isFinite(Date.parse(`${date}T00:00:00Z`))
+    && new Date(`${date}T00:00:00Z`).toISOString().slice(0, 10) === date
+    ? { sessionId, date } : null;
 }
+const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every(item => typeof item === "string");
+const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+const nullableString = (value: unknown) => value === null || typeof value === "string";
+const nullableNumber = (value: unknown) => value === null || finite(value);
 
-/** Renders model text as headings/bullets/short paragraphs instead of one block. */
-function StructuredAnswer({ text }: { text: string }) {
-  const blocks = text.split(/\n+/).map((line) => line.trim()).filter(Boolean);
-  return (
-    <div className="mt-2 space-y-2">
-      {blocks.map((line, index) => {
-        const bullet = line.match(/^(?:[-*•]|\d+\.)\s+(.*)$/);
-        const heading = line.match(/^#{1,4}\s+(.*)$/) ?? (line.length <= 48 && /^[A-Z0-9 /&'-]+:?$/.test(line) ? [line, line.replace(/:$/, '')] : null);
-        const clean = (value: string) => value.replace(/\*\*(.*?)\*\*/g, '$1');
-        if (heading) return <p key={index} className="pt-1 text-xs font-black uppercase tracking-[0.16em] text-slate-400">{clean(heading[1])}</p>;
-        if (bullet) return <p key={index} className="flex gap-2 text-sm text-slate-300"><span className="text-emerald-400">•</span><span>{clean(bullet[1])}</span></p>;
-        return <p key={index} className="text-sm leading-relaxed text-slate-300">{clean(line)}</p>;
-      })}
-    </div>
-  );
-}
-const AI_FINDER_SESSION_KEY = 'deepside.ai-finder.session.v1';
-/** Bump when PersistedAIFinderSession's shape changes so old/incompatible storage is safely ignored
- * instead of partially restored into a broken state. */
-const AI_FINDER_SESSION_VERSION = 2;
-
-interface ConversationEntry {
-  role: "user" | "ai";
-  text: string;
-}
-
-interface AgentToolTrace {
-  name: string;
-  status: string;
-  summary: Record<string, unknown>;
-}
-
-interface AgentResultRecord {
-  nflKickingResearch?: import('../../lib/nfl/kickingResearch').NFLKickingResearch;
-  sport?: string;
-  candidateId: string;
-  rank?: number;
-  playerId?: number | null;
-  teamId?: number | null;
-  player: string;
-  team: string | null;
-  opponent: string | null;
-  market: string;
-  marketKey: string;
-  line: number | null;
-  direction: 'over' | 'under';
-  book: string | null;
-  odds: number | null;
-  projection: number | null;
-  projectionUncertainty: number | null;
-  edge: number | null;
-  l5Rate: number | null;
-  l10Rate: number | null;
-  l20Rate: number | null;
-  seasonRate: number | null;
-  researchScore: number;
-  signalAgreement: number;
-  signalsAvailable: number;
-  trueProbability: number | null;
-  modelProbability?: number | null;
-  historicalHitRate?: number | null;
-  evPercent: number | null;
-  priceEdgePercent: number | null;
-  playerEdgePercent: number | null;
-  breakEvenProbability: number | null;
-  retrievedAt?: string | null;
-  priceFreshness: string;
-  priceCurrent: boolean;
-  valueQualified: boolean;
-  dataQuality: number;
-  trapRisk: number;
-  qualification: string;
-  eliteQualified: boolean;
-  pickTier?: PickTier;
-  tierReason?: string;
-  tierScore?: number;
-  tierRequirementsPassed?: string[];
-  tierRequirementsFailed?: string[];
-  rejectionReasons: string[];
-  howItLoses: string[];
-  evidenceBoard: NonNullable<AiResult['deepResearch']>['evidenceBoard'];
-  bestAlternateLine: NonNullable<AiResult['deepResearch']>['bestAlternateLine'];
-  grade: NonNullable<AiResult['deepResearch']>['grade'];
-  priceGrade: NonNullable<AiResult['deepResearch']>['priceGrade'];
-  outlierDependencePercent: number | null;
-  projectionReliability?: string | null;
-  crossBookThreshold?: unknown;
-  marketMovement?: unknown;
-  roleContext?: unknown;
-  opponentContext?: unknown;
-  injuryContext?: unknown;
-  weatherContext?: unknown;
-  sampleSize?: number | null;
-  average?: number | null;
-  median?: number | null;
-  standardDeviation?: number | null;
-  homeHitRate?: number | null;
-  awayHitRate?: number | null;
-  nflHistory?: NFLMarketHistory | null;
-  availablePrices?: NFLSportsbookPrice[];
-  correlationGroups?: NFLCorrelationGroup[];
-  nflResearchProfile?: NFLResearchProfile;
-  nbaPrediction?: NBAProjectionResult | null;
-  nbaInjuryEvidence?: import('../../lib/nba/prediction/types').NBAInjuryEvidence;
-  mlbContext?: MLBResearchContext;
-}
-
-type UiAiResult = AiResult & { sourceRecord?: AgentResultRecord; closestMiss?: boolean };
-
-interface AgentChatResponse {
-  reply: string;
-  mlbGameMarkets?: MLBGameMarketResearch;
-  nbaPresentation?: NBAClientPresentation;
-  toolTrace?: AgentToolTrace[];
-  results?: (AgentResultRecord | GameRecommendation)[];
-  modeledGames?: ModeledGameResearch[];
-  nbaV2Diagnostics?: import('../../lib/nba/prediction/v2/diagnostics').NBAV2Diagnostic[];
-  closestMisses?: AgentResultRecord[];
-  meta?: Record<string, unknown> | null;
-  /** Opaque ID for the server-side research session — never the full (possibly hundreds-of-candidates) object. */
-  researchSessionId?: string | null;
-  ledgerReceipt?: string | null;
-  error?: string;
-  code?: string;
-}
-
-interface PersistedAIFinderSession {
-  version: number;
-  sport: string;
-  date: string;
-  mode: SearchMode;
-  query: string;
-  criteria: AiSearchCriteria | null;
-  results: UiAiResult[];
-  mlbGameMarkets?: MLBGameMarketResearch | null;
-  totalMatched: number;
-  finderStatus: FinderStatus;
-  showCount: number;
-  conversation: Array<{ role: "user" | "ai"; text: string }>;
-  toolTrace?: AgentToolTrace[];
-  agentMeta?: Record<string, unknown> | null;
-  researchSessionId?: string | null;
-  selectedIds: string[];
-  deepSummary: FinderRunSummary | null;
-  deepSummarySport: string | null;
-  filters: {
-    minFinderScore: number;
-    minEv: number | null;
-    minBooks: number;
-    finderSortBy: 'score' | 'ev' | 'price' | 'time';
-    finderPlayerFilter: string;
-    finderTeamFilter: string;
-    finderGameFilter: string;
-    finderMarketFilter: string;
-    nbaResearchFilter?: NBAResearchFilter;
-    finderSideFilter: 'All' | 'over' | 'under';
-    finderBookFilter: string;
-    finderAltFilter: 'All' | 'Standard' | 'Alternate';
-  };
-}
-
-// ─── helpers ──────────────────────────────────────────────────────────────────
-
-function MatchScoreBadge({ score }: { score: number }) {
-  const color = score >= 90 ? "text-teal-300" : score >= 75 ? "text-teal-400" : "text-amber-400";
-  return (
-    <div className="text-center">
-      <p className={`text-2xl font-extrabold ${color}`}>{score}%</p>
-      <p className="text-[9px] text-slate-500">AI Match</p>
-    </div>
-  );
-}
-
-function HitBar({ label, value }: { label: string; value: number }) {
-  if (value < 0 || !Number.isFinite(value)) {
-    return (
-      <div className="text-center">
-        <p className="text-xs font-semibold text-slate-600">—</p>
-        <div className="mt-0.5 h-1 w-8 overflow-hidden rounded-full bg-white/5" />
-        <p className="mt-0.5 text-[8px] text-slate-600">{label}</p>
-      </div>
-    );
+class ResearchRequestError extends Error {
+  constructor(message: string, readonly code: string) {
+    super(message);
   }
-  const color = value >= 70 ? "bg-emerald-500" : value >= 50 ? "bg-amber-500" : "bg-rose-500";
+}
+
+function validEvidence(item: unknown): item is Evidence {
+  return record(item) && typeof item.detail === "string" && typeof item.state === "string"
+    && (item.metric === undefined || typeof item.metric === "string")
+    && (item.capturedValue === undefined || nullableString(item.capturedValue) && (item.capturedValue?.length ?? 0) <= 1024)
+    && strings(item.missingReasons) && Array.isArray(item.sourceRefs)
+    && item.sourceRefs.every((source: unknown) => record(source) && typeof source.provider === "string"
+      && nullableString(source.url) && nullableString(source.updatedAt));
+}
+
+function validCard(value: unknown): value is Card {
+  if (!record(value) || !record(value.result)) return false;
+  const result = value.result;
+  return ["id", "player", "team", "opponent", "market", "side", "book", "reliability"].every(key => typeof value[key] === "string")
+    && ["playerId", "line", "americanOdds", "projectedStat", "probability", "pushProbability", "capturedExpectedValuePercent", "sampleSize", "evidenceCount"].every(key => finite(value[key]))
+    && Number.isSafeInteger(value.playerId) && Number(value.playerId) > 0
+    && Number.isSafeInteger(value.americanOdds) && (value.americanOdds as number) >= -600
+    && ((value.americanOdds as number) <= -100 || (value.americanOdds as number) >= 100)
+    && (value.probability as number) >= 0 && (value.probability as number) <= 1
+    && (value.pushProbability as number) >= 0 && (value.pushProbability as number) <= 1
+    && nullableNumber(value.hypotheticalExpectedValuePercent) && typeof value.lowThreshold === "boolean"
+    && strings(value.explanations) && strings(value.contextMissing) && Array.isArray(value.evidence)
+    && value.evidence.every(validEvidence)
+    && ["GRADED", "REJECTED"].includes(String(result.status)) && nullableString(result.grade) && nullableNumber(result.actual)
+    && nullableString(result.reason) && nullableString(result.sourceUrl) && result.sportsbookSettlement === "UNVERIFIED";
+}
+
+function validLivePrice(value: unknown, tipoff: string, capturedAt: string): value is LivePrice {
+  if (!record(value) || !record(value.modelBinding) || !finite(value.line)
+    || !["over", "under"].includes(String(value.direction)) || !Number.isInteger(value.americanOdds)
+    || !finite(value.americanOdds) || value.americanOdds < -600
+    || value.americanOdds > -100 && value.americanOdds < 100
+    || typeof value.sportsbook !== "string" || !value.sportsbook.trim()
+    || typeof value.quoteTimestamp !== "string" || typeof value.observedAt !== "string" || typeof value.expiresAt !== "string"
+    || value.providerTipoff !== undefined && typeof value.providerTipoff !== "string"
+    || typeof value.receiptHash !== "string" || !JOB_ID.test(value.receiptHash)
+    || value.sourceStatus !== "VERIFIED_AT_CAPTURE" || value.validationStatus !== "UNVALIDATED"
+    || typeof value.modelBinding.revision !== "string"
+    || !["sourceHash", "runtimeHash", "inputHash", "outputHash"].every(key =>
+      typeof value.modelBinding === "object" && value.modelBinding !== null
+      && typeof (value.modelBinding as Record<string, unknown>)[key] === "string"
+      && JOB_ID.test((value.modelBinding as Record<string, string>)[key]))
+    || !nullableNumber(value.expectedValuePercent)) return false;
+  const updated = Date.parse(value.quoteTimestamp), observed = Date.parse(value.observedAt);
+  const captured = Date.parse(capturedAt), start = Date.parse(tipoff), expires = Date.parse(value.expiresAt);
+  const providerStart = value.providerTipoff === undefined ? Infinity : Date.parse(value.providerTipoff);
+  if (![updated, observed, captured, start, expires].every(Number.isFinite)
+    || value.providerTipoff !== undefined && (!Number.isFinite(providerStart) || Math.abs(start - providerStart) > 900_000)
+    || updated > observed || observed > captured || expires !== Math.min(updated + 300_000, start, providerStart)
+    || expires <= captured) return false;
+  if (value.probabilities === null) return value.expectedValuePercent === null;
+  if (!record(value.probabilities) || !finite(value.probabilities.over) || !finite(value.probabilities.under)
+    || !finite(value.probabilities.push) || [value.probabilities.over, value.probabilities.under, value.probabilities.push]
+      .some(probability => probability < 0 || probability > 1)
+    || Math.abs(value.probabilities.over + value.probabilities.under + value.probabilities.push - 1) > 1e-8) return false;
+  if (value.expectedValuePercent === null) return true;
+  const win = value.direction === "over" ? value.probabilities.over : value.probabilities.under;
+  const loss = value.direction === "over" ? value.probabilities.under : value.probabilities.over;
+  const payout = value.americanOdds > 0 ? value.americanOdds / 100 : 100 / -value.americanOdds;
+  return Math.abs(value.expectedValuePercent - (win * payout - loss) * 100) < 1e-8;
+}
+
+function validJob(value: unknown, requireResults: boolean): value is Job {
+  if (!record(value) || typeof value.jobId !== "string" || !value.jobId.trim() || value.jobId.length > 512
+    || !["HISTORICAL_ONLY", "LIVE_RESEARCH"].includes(String(value.mode))
+    || !["QUEUED", "RUNNING", "COMPLETED", "FAILED"].includes(String(value.status))
+    || typeof value.phase !== "string" || !Number.isSafeInteger(value.revision) || (value.revision as number) < 0
+    || !nullableString(value.targetDate)
+    || value.pricingRefresh !== undefined && !["PENDING", "FAILED", "UNAVAILABLE"].includes(String(value.pricingRefresh))) return false;
+  if (value.status !== "COMPLETED" || (!requireResults && value.results === undefined)) return true;
+  if (value.mode === "LIVE_RESEARCH") {
+    const live = value.liveResearch;
+    if (!record(live) || !["RESEARCH_ONLY", "PARTIAL", "SOURCE_UNAVAILABLE", "NO_ELIGIBLE_GAMES"].includes(String(live.status))
+      || typeof live.targetDate !== "string" || typeof live.capturedAt !== "string"
+      || !finite(live.sourceCaptureCount) || !finite(live.gameCount) || !Array.isArray(live.games)
+      || live.expiredPriceCount !== undefined && (!Number.isSafeInteger(live.expiredPriceCount) || Number(live.expiredPriceCount) < 0)
+      || live.games.length > 15 || live.gameCount !== live.games.length
+      || !Array.isArray(live.marketCoverage) || live.marketCoverage.length !== 15
+      || !Array.isArray(live.rankedPlays) || live.rankedPlays.length !== 0 || !strings(live.limitations)) return false;
+    return live.games.every(game => record(game) && typeof game.gameId === "string" && typeof game.matchup === "string"
+      && typeof game.tipoff === "string" && ["RESEARCHED", "PARTIAL", "EXPIRED", "UNAVAILABLE"].includes(String(game.status))
+      && (game.teams === undefined || record(game.teams) && record(game.teams.away) && record(game.teams.home)
+        && Number.isSafeInteger(game.teams.away.id) && Number.isSafeInteger(game.teams.home.id)
+        && game.teams.away.id !== game.teams.home.id
+        && typeof game.teams.away.abbreviation === "string" && typeof game.teams.home.abbreviation === "string"
+        && game.matchup === `${game.teams.away.abbreviation} @ ${game.teams.home.abbreviation}`)
+      && nullableString(game.contextFailureCode) && strings(game.teamFailures) && finite(game.playerCount)
+      && Array.isArray(game.sources) && Array.isArray(game.playerMarkets)
+      && (game.gamePricedResearch === undefined || Array.isArray(game.gamePricedResearch)
+        && game.gamePricedResearch.every(price => validDeepside2GameResearchPrice(price, game.tipoff as string, live.capturedAt as string)))
+      && game.sources.every(source => record(source) && typeof source.provider === "string" && typeof source.url === "string"
+        && typeof source.sha256 === "string" && typeof source.capturedAt === "string")
+      && game.playerMarkets.every(player => record(player) && finite(player.playerId) && typeof player.playerName === "string"
+        && finite(player.teamId) && Array.isArray(player.evidence) && Array.isArray(player.markets) && player.markets.length === 11
+        && player.evidence.every(evidence => record(evidence) && typeof evidence.id === "string" && typeof evidence.detail === "string"
+          && typeof evidence.state === "string" && typeof evidence.metric === "string"
+          && strings(evidence.missingReasons) && Array.isArray(evidence.sourceRefs)
+          && evidence.sourceRefs.every(source => record(source) && typeof source.provider === "string" && typeof source.url === "string"
+            && typeof source.fetchedAt === "string" && typeof source.freshness === "string"
+            && nullableString(source.sha256)))
+        && player.markets.every(market => record(market) && typeof market.id === "string" && typeof market.market === "string" && typeof market.label === "string"
+          && nullableNumber(market.projection) && nullableNumber(market.uncertainty) && nullableNumber(market.expectedMinutes)
+          && finite(market.sampleSize) && finite(market.usableSampleSize) && typeof market.reliability === "string"
+          && strings(market.reasons) && market.probabilities === null && market.expectedValuePercent === null
+          && market.classification === "UNVALIDATED_RESEARCH"
+          && (market.pricedResearch === undefined || Array.isArray(market.pricedResearch)
+            && market.pricedResearch.every(price => validLivePrice(price, game.tipoff as string, live.capturedAt as string))))))
+      && live.marketCoverage.every(item => record(item) && typeof item.id === "string"
+        && ["CONNECTED", "PARTIAL", "NO_DATA"].includes(String(item.status)) && finite(item.researchedCandidates)
+        && item.modelValidation === "UNVALIDATED" && item.quoteAcquisition === "NOT_AUTHORIZED"
+        && item.ranking === "DISABLED" && item.publication === "DISABLED");
+  }
+  if (!record(value.results) || !record(value.results.views)) return false;
+  const views = value.results.views;
+  const legacy = value.results.schema === "deepside2-historical-search-result/1";
+  if (!legacy && !["deepside2-historical-search-result/2", "deepside2-historical-search-result/3"].includes(String(value.results.schema))) return false;
+  const evidenceSets = value.results.evidenceSets;
+  if (!legacy && (!record(evidenceSets) || Object.entries(evidenceSets).length > 575
+    || Object.entries(evidenceSets).some(([key, evidence]) => !JOB_ID.test(key)
+      || !Array.isArray(evidence) || evidence.length > 128 || !evidence.every(validEvidence)))) return false;
+  return TABS.every(([key]) => {
+    const view = views[key];
+    if (legacy && key === "STRAIGHTS" && view === undefined) return true;
+    return record(view) && view.sort === key && view.status === "HISTORICAL_ONLY"
+      && view.current === false && view.validated === false && view.prospectivePrediction === false && view.oddsExpired === true
+      && view.modelBindingVerified === false && view.quoteReceiptAuthenticated === false
+      && view.sportsbookSettlement === "UNVERIFIED" && Array.isArray(view.cards)
+      && view.cards.length <= (legacy ? 25 : 575) && view.cards.every(validCard)
+      && (legacy || view.cards.every(card => {
+        if (typeof card.evidenceKey !== "string" || !record(evidenceSets)) return false;
+        const evidence = evidenceSets[card.evidenceKey];
+        return Array.isArray(evidence) && evidence.length === card.evidenceCount
+          && JSON.stringify(evidence.slice(0, 5)) === JSON.stringify(card.evidence);
+      }))
+      && finite(view.candidateCount) && finite(view.displayedCandidateCount)
+      && finite(view.excludedByOddsRestriction) && typeof view.dataDate === "string"
+      && typeof view.capturedAt === "string" && strings(view.limitations);
+  });
+}
+
+async function readResponse(response: Response, requireResults = true): Promise<Job> {
+  if (!response.ok) {
+    const body: unknown = await response.json().catch(() => null);
+    const code = record(body) && typeof body.code === "string" ? body.code : "";
+    const message = record(body) && typeof body.error === "string" ? body.error : `Request failed (HTTP ${response.status}).`;
+    throw new ResearchRequestError(message, code);
+  }
+  let data: unknown;
+  try {
+    data = await response.json();
+  } catch (cause) {
+    throw new Error("The research response could not be decoded. Please retry.", { cause });
+  }
+  if (!validJob(data, requireResults)) throw new Error("The research service returned an invalid or incomplete response.");
+  return data;
+}
+
+function safeUrl(value: string | null): string | undefined {
+  if (!value) return undefined;
+  try {
+    const url = new URL(value);
+    const allowed = ["site.api.espn.com", "site.web.api.espn.com", "www.espn.com", "espn.com"].includes(url.hostname)
+      || url.hostname === "ak-static.cms.nba.com"
+        && /^\/referee\/injury\/Injury-Report_\d{4}-\d{2}-\d{2}_\d{2}_\d{2}(AM|PM)\.pdf$/.test(url.pathname)
+        && !url.search && !url.hash;
+    return url.protocol === "https:" && allowed
+      && !url.username && !url.password ? url.href : undefined;
+  } catch { return undefined; }
+}
+
+function number(value: number | null, suffix = "") {
+  return value === null ? "Unavailable" : `${Number(value.toFixed(2))}${suffix}`;
+}
+function percent(value: number) { return `${Number((value * 100).toFixed(1))}%`; }
+
+function gameTime(value: string) {
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
+  }).format(date) : "Game time unavailable";
+}
+
+function NBATeamLogo({ abbreviation }: { abbreviation: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed || !/^[A-Za-z]{2,4}$/.test(abbreviation)) return null;
+  const upper = abbreviation.toUpperCase();
+  const logoAbbreviation = upper === "NOP" ? "no" : upper === "UTA" ? "utah" : abbreviation.toLowerCase();
+  return <Image src={`https://a.espncdn.com/i/teamlogos/nba/500/${logoAbbreviation}.png`}
+    alt={`${abbreviation} team logo`} width={32} height={32} unoptimized
+    className="h-8 w-8 shrink-0 object-contain" onError={() => setFailed(true)} />;
+}
+
+function HistoricalCard({ card, rank, evidence }: { card: Card; rank: number; evidence: Evidence[] }) {
+  const resultUrl = safeUrl(card.result.sourceUrl);
+  const teamAbbreviation = Object.hasOwn(NBA_TEAM_ABBREVIATIONS, card.team) ? NBA_TEAM_ABBREVIATIONS[card.team] : null;
+  const [expanded, setExpanded] = useState(false);
   return (
-    <div className="text-center">
-      <p className={`text-xs font-semibold ${value >= 70 ? "text-emerald-400" : value >= 50 ? "text-amber-400" : "text-rose-400"}`}>{value}%</p>
-      <div className="mt-0.5 h-1 w-8 overflow-hidden rounded-full bg-white/5">
-        <div className={`h-full rounded-full ${color}`} style={{ width: Math.min(100, value) + "%" }} />
-      </div>
-      <p className="mt-0.5 text-[8px] text-slate-600">{label}</p>
-    </div>
-  );
-}
-
-type ResearchSectionStatus = 'STRONG' | 'FAVORABLE' | 'NEUTRAL' | 'UNFAVORABLE' | 'PARTIAL DATA' | 'CAUTION' | 'RISK' | 'UNAVAILABLE';
-
-const SECTION_STATUS_STYLES: Record<ResearchSectionStatus, string> = {
-  STRONG: 'border-emerald-400/30 bg-emerald-400/10 text-emerald-300',
-  FAVORABLE: 'border-teal-400/30 bg-teal-400/10 text-teal-300',
-  UNFAVORABLE: 'border-rose-400/30 bg-rose-400/10 text-rose-300',
-  'PARTIAL DATA': 'border-amber-400/30 bg-amber-400/10 text-amber-300',
-  NEUTRAL: 'border-slate-400/20 bg-slate-400/8 text-slate-300',
-  CAUTION: 'border-amber-400/30 bg-amber-400/10 text-amber-300',
-  RISK: 'border-rose-400/30 bg-rose-400/10 text-rose-300',
-  UNAVAILABLE: 'border-white/10 bg-white/5 text-slate-500',
-};
-
-function pct(value: number | null | undefined) {
-  return value == null || !Number.isFinite(value) ? 'Unavailable' : `${Number(value).toFixed(1)}%`;
-}
-
-function num(value: number | null | undefined, digits = 1) {
-  return value == null || !Number.isFinite(value) ? 'Unavailable' : Number(value).toFixed(digits);
-}
-
-function odds(value: string | number | null | undefined) {
-  if (value == null || value === '') return 'Unavailable';
-  if (typeof value === 'number') return value > 0 ? `+${value}` : String(value);
-  return value;
-}
-
-function hasAllowedOfficialPrice(result: UiAiResult): boolean {
-  const sourceOdds = result.sourceRecord?.odds;
-  if (sourceOdds != null) return sourceOdds >= -900;
-  const displayedOdds = Number(result.prop.researchSide === 'Under' ? result.prop.underOdds : result.prop.overOdds);
-  return Number.isFinite(displayedOdds) && displayedOdds >= -900;
-}
-
-function recordToUiResult(record: AgentResultRecord, sport: string): UiAiResult {
-  sport = record.sport ?? sport;
-  const rate = (value: number | null | undefined) => value == null ? -1 : value;
-  const lineText = record.line == null ? 'Unavailable' : String(record.line);
-  const oddsText = odds(record.odds);
-  return {
-    sourceRecord: record,
-    prop: {
-      id: record.candidateId,
-      sport: sport.toUpperCase(),
-      player: record.player,
-      playerId: record.playerId ?? undefined,
-      team: record.team ?? 'Unavailable',
-      teamId: record.teamId ?? undefined,
-      opponent: record.opponent ?? 'Unavailable',
-      propType: record.market,
-      marketKey: record.marketKey,
-      hasSportsbookLine: record.line != null,
-      sportsbookName: record.book ?? undefined,
-      line: lineText,
-      overOdds: record.direction === 'over' ? oddsText : 'Unavailable',
-      underOdds: record.direction === 'under' ? oddsText : 'Unavailable',
-      projectedValue: record.projection ?? Number.NaN,
-      confidence: record.researchScore,
-      confidenceLabel: record.researchScore >= 85 ? 'Strong' : record.researchScore >= 75 ? 'Good' : 'Moderate',
-      gameTime: '',
-      researchSide: record.direction === 'over' ? 'Over' : 'Under',
-      last5: record.l5Rate == null ? 'Unavailable' : `${record.l5Rate}%`,
-      last10: record.l10Rate == null ? 'Unavailable' : `${record.l10Rate}%`,
-      last20: record.l20Rate == null ? 'Unavailable' : `${record.l20Rate}%`,
-      last40: 'Unavailable',
-      season: record.seasonRate == null ? 'Unavailable' : `${record.seasonRate}%`,
-      hitRates: { last5: rate(record.l5Rate), last10: rate(record.l10Rate), last20: rate(record.l20Rate), last40: -1, season: rate(record.seasonRate) },
-      gameLog: [],
-      splits: { home: 'Unavailable', away: 'Unavailable', similarOpponents: 'Unavailable', recent5: 'Unavailable', recent10: 'Unavailable' },
-      matchup: { opponentDefensiveRanking: 'Unavailable', opponentAllowedAverage: 'Unavailable', paceEnvironment: 'Unavailable', difficulty: record.opponent ?? 'Unavailable', recentHistory: 'Unavailable' },
-      researchFactors: [],
-      aiAnalysis: { summary: '', risks: '', lean: '' },
-    },
-    eliteResearch: {
-      candidateId: record.candidateId,
-      sport: sport.toLowerCase() as never,
-      player: record.player,
-      market: record.marketKey,
-      line: record.line,
-      direction: record.direction,
-      isAlternate: false,
-      projection: record.projection,
-      rawEdge: record.edge,
-      normalizedEdge: null,
-      researchScore: record.researchScore,
-      evidenceStrength: record.researchScore,
-      evidenceCoverage: 100,
-      signalAgreement: record.signalAgreement,
-      signalsAvailable: record.signalsAvailable,
-      signalsDisagreeing: Math.max(0, record.signalsAvailable - record.signalAgreement),
-      signalsUnavailable: 0,
-      agreementRatio: record.signalsAvailable ? record.signalAgreement / record.signalsAvailable : null,
-      signals: [],
-      trapRisk: record.trapRisk,
-      trapComponents: [],
-      dataQuality: record.dataQuality,
-      priceFreshness: record.priceFreshness as never,
-      priceCurrent: record.priceCurrent,
-      valueQualified: record.valueQualified,
-      breakEvenProbability: record.breakEvenProbability,
-      modelProbability: record.modelProbability ?? null,
-      historicalHitRatePercent: record.historicalHitRate ?? null,
-      trueProbability: record.trueProbability,
-      trueProbabilityBasis: null,
-      distributionUsed: null,
-      marketFamily: null,
-      zSeparation: null,
-      probabilityDivergence: null,
-      priceEdgePercent: record.priceEdgePercent,
-      evPercent: record.evPercent,
-      rawHitRate: record.l10Rate,
-      contextAdjustedHitRate: record.l10Rate,
-      qualification: record.qualification as never,
-      eliteQualified: record.eliteQualified,
-      researchQualified: record.eliteQualified,
-      rejectedReasons: record.rejectionReasons,
-      trapReasons: record.howItLoses,
-      whyQualified: record.evidenceBoard.filter((entry) => entry.status === 'agree').slice(0, 3).map((entry) => `${entry.signal}: ${entry.detail}`),
-      riskFactors: record.howItLoses,
-      adapter: sport.toUpperCase(),
-      marketSupport: 'SUPPORTED',
-    },
-    deepResearch: {
-      grade: record.grade,
-      breakEvenProbability: record.breakEvenProbability,
-      playerEdgePercent: record.playerEdgePercent,
-      priceEdgePercent: record.priceEdgePercent,
-      priceGrade: record.priceGrade,
-      roleConfidence: 'Unavailable',
-      matchupGrade: record.opponent ? 'Available' : 'Unavailable',
-      projectedRange: null,
-      bestAlternateLine: record.bestAlternateLine,
-      howItLoses: record.howItLoses,
-      evidenceBoard: record.evidenceBoard,
-      sources: [],
-      dataFreshness: record.priceFreshness,
-      outlierDependencePercent: record.outlierDependencePercent,
-    } as never,
-    matchScore: record.researchScore,
-    riskLevel: record.trapRisk <= 15 ? 'LOW' : record.trapRisk <= 25 ? 'MEDIUM' : 'HIGH',
-    matchReasons: record.evidenceBoard.filter((entry) => entry.status === 'agree').map((entry) => `${entry.signal}: ${entry.detail}`),
-    riskNotes: record.howItLoses.length ? record.howItLoses : record.rejectionReasons,
-    aiReason: record.tierReason ?? record.evidenceBoard.find((entry) => entry.status === 'agree')?.detail ?? `Qualified as ${record.pickTier ?? (record.eliteQualified ? 'ELITE' : 'PASS')} by DeepSide's research checks.`,
-  };
-}
-
-function nflCandidateToUiResult(candidate: NFLCandidate): UiAiResult | null {
-  const analysis = candidate.eliteAnalysis;
-  if (!analysis || candidate.oddsAmerican < -900) return null;
-  const result = recordToUiResult({
-    candidateId: candidate.id, playerId: candidate.playerId, teamId: candidate.teamId,
-    player: candidate.playerName, team: candidate.team, opponent: candidate.opponent,
-    market: candidate.marketLabel, marketKey: candidate.market, line: candidate.line, direction: candidate.side,
-    book: candidate.book, odds: candidate.oddsAmerican, projection: candidate.projection?.projection ?? null,
-    projectionUncertainty: candidate.projection?.uncertainty ?? null, edge: analysis.rawEdge,
-    l5Rate: candidate.history?.windows.l5.hitRate ?? null, l10Rate: candidate.history?.windows.l10.hitRate ?? null,
-    l20Rate: null, seasonRate: candidate.history?.windows.season.hitRate ?? null,
-    researchScore: analysis.researchScore, signalAgreement: analysis.signalAgreement, signalsAvailable: analysis.signalsAvailable,
-    trueProbability: analysis.trueProbability, modelProbability: analysis.modelProbability,
-    historicalHitRate: analysis.historicalHitRatePercent, evPercent: analysis.evPercent,
-    priceEdgePercent: analysis.priceEdgePercent, playerEdgePercent: null,
-    breakEvenProbability: analysis.breakEvenProbability, priceFreshness: analysis.priceFreshness,
-    priceCurrent: analysis.priceCurrent, valueQualified: analysis.valueQualified, dataQuality: analysis.dataQuality,
-    trapRisk: analysis.trapRisk, qualification: analysis.qualification,
-    eliteQualified: analysis.eliteQualified && candidate.nflResearchProfile?.productionEliteQualified === true,
-    rejectionReasons: analysis.rejectedReasons, howItLoses: candidate.howItLoses,
-    evidenceBoard: [
-      { signal: 'Projection vs Line', status: analysis.rawEdge != null ? 'agree' : 'unavailable', detail: analysis.rawEdge != null ? `Projection edge: ${analysis.rawEdge.toFixed(2)}` : 'Projection unavailable.' },
-      { signal: 'Recent Form (L10)', status: candidate.history?.windows.l10.hitRate != null ? 'agree' : 'unavailable', detail: candidate.history?.windows.l10.hitRate != null ? `${candidate.history.windows.l10.hitRate}% at the exact current line.` : 'L10 history unavailable.' },
-      { signal: 'Expected Role', status: candidate.roleContext.status === 'STABLE' ? 'agree' : 'unavailable', detail: candidate.roleContext.evidence[0] ?? 'Role evidence unavailable.' },
-      { signal: 'Opponent Matchup', status: candidate.opponentContext?.status !== 'UNAVAILABLE' ? 'agree' : 'unavailable', detail: candidate.opponentContext?.evidence[0] ?? 'Opponent defensive matchup metrics are unavailable.' },
-    ] as AgentResultRecord['evidenceBoard'],
-    bestAlternateLine: candidate.alternateLines?.recommended ?? null,
-    grade: analysis.eliteQualified ? 'A' : analysis.researchScore >= 75 ? 'B' : analysis.researchScore >= 60 ? 'C' : analysis.researchScore >= 40 ? 'D' : 'F', priceGrade: analysis.evPercent == null ? 'unavailable' : analysis.evPercent >= 5 ? 'A' : analysis.evPercent >= 0 ? 'B' : 'C',
-    outlierDependencePercent: candidate.outlierDependency?.explosiveDependencePercent ?? null,
-    projectionReliability: candidate.projection?.reliability ?? null,
-    roleContext: candidate.roleContext,
-    opponentContext: candidate.opponentContext ? {
-      status: candidate.opponentContext.status,
-      evidence: candidate.opponentContext.evidence,
-      unavailableMetrics: candidate.opponentContext.missingFields,
-    } : { status: 'UNAVAILABLE', evidence: candidate.opponent ? [`Scheduled opponent: ${candidate.opponent}`] : [], unavailableMetrics: ['opponent defensive boxscores'] },
-    injuryContext: candidate.injuryContext,
-    weatherContext: candidate.weatherContext,
-    sampleSize: candidate.history?.gamesUsed ?? null, average: candidate.history?.mean ?? null,
-    median: candidate.history?.median ?? null, standardDeviation: candidate.history?.stdDev ?? null,
-    homeHitRate: candidate.history?.splits.home.hitRate ?? null, awayHitRate: candidate.history?.splits.away.hitRate ?? null,
-    nflResearchProfile: candidate.nflResearchProfile ?? undefined,
-  }, 'NFL');
-  return { ...result, closestMiss: !result.sourceRecord?.eliteQualified };
-}
-
-function closestMissToUiResult(record: AgentResultRecord, sport: string): UiAiResult {
-  return { ...recordToUiResult(record, sport), closestMiss: true };
-}
-
-function SectionStatusBadge({ status }: { status: ResearchSectionStatus }) {
-  return <span className={`rounded-full border px-2 py-0.5 text-[9px] font-bold ${SECTION_STATUS_STYLES[status]}`}>{status}</span>;
-}
-
-function MetricTile({ label, value, tone = 'default' }: { label: string; value: string; tone?: 'default' | 'good' | 'risk' | 'muted' }) {
-  const color = tone === 'good' ? 'text-emerald-300' : tone === 'risk' ? 'text-rose-300' : tone === 'muted' ? 'text-slate-500' : 'text-white';
-  return (
-    <div className="rounded-xl border border-white/8 bg-black/15 p-3">
-      <p className="text-[9px] font-semibold uppercase tracking-[0.14em] text-slate-500">{label}</p>
-      <p className={`mt-1 text-sm font-bold ${color}`}>{value}</p>
-    </div>
-  );
-}
-
-function sectionStatus(result: AiResult, section: 'projection' | 'matchup' | 'recent' | 'role' | 'market' | 'risk' | 'how'): ResearchSectionStatus {
-  const a = result.eliteResearch;
-  const d = result.deepResearch;
-  if (!a) return 'UNAVAILABLE';
-  if (section === 'projection') return a.rawEdge == null ? 'UNAVAILABLE' : a.rawEdge > 0 && a.trueProbability != null ? 'STRONG' : 'CAUTION';
-  if (section === 'matchup') return result.prop.sport === 'NFL' ? nflMatchupLabel((result as UiAiResult).sourceRecord?.opponentContext as { status?: string } | undefined) : result.prop.opponent ? 'FAVORABLE' : 'UNAVAILABLE';
-  if (section === 'recent') return result.prop.hitRates.last10 >= 65 ? 'STRONG' : result.prop.hitRates.last10 >= 50 ? 'NEUTRAL' : 'CAUTION';
-  if (section === 'role') return result.prop.projectedPlateAppearances || result.prop.projectedValue != null ? 'NEUTRAL' : 'UNAVAILABLE';
-  if (section === 'market') return a.priceCurrent && a.valueQualified ? 'STRONG' : a.priceCurrent ? 'CAUTION' : 'UNAVAILABLE';
-  if (section === 'risk') return a.trapRisk <= 15 ? 'STRONG' : a.trapRisk <= 25 ? 'CAUTION' : 'RISK';
-  return d?.howItLoses?.length ? 'CAUTION' : 'UNAVAILABLE';
-}
-
-function EvidenceReasons({ result }: { result: AiResult }) {
-  const board = result.deepResearch?.evidenceBoard ?? [];
-  const reasons = board.filter((entry) => entry.status === 'agree').slice(0, 3);
-  if (!reasons.length) return <p className="text-sm text-slate-500">Evidence board is unavailable for this result.</p>;
-  return (
-    <div className="grid gap-2 md:grid-cols-3">
-      {reasons.map((entry) => (
-        <div key={entry.signal} className="rounded-xl border border-emerald-400/15 bg-emerald-400/5 p-3">
-          <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-emerald-300">{entry.signal}</p>
-          <p className="mt-1 text-xs leading-5 text-slate-300">{entry.detail}</p>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-const SIGNAL_TAB_MAP: Record<string, 'research' | 'trends' | 'matchup' | 'market' | 'role'> = {
-  'Recent Form (L10)': 'trends',
-  'Long-Term Baseline (Season)': 'trends',
-  'Projection vs Line': 'research',
-  'Opponent Matchup': 'matchup',
-  'Expected Role': 'role',
-  'Price Value': 'market',
-};
-
-/** Clean signal-row presentation of the strongest agreeing evidence — replaces the boxed 3-up grid. */
-function SignalRows({ result, onJump }: { result: AiResult; onJump: (tab: 'research' | 'trends' | 'matchup' | 'market' | 'role') => void }) {
-  const board = result.deepResearch?.evidenceBoard ?? [];
-  const reasons = board.filter((entry) => entry.status === 'agree').slice(0, 3);
-  if (!reasons.length) return <p className="text-sm text-slate-500">Evidence board is unavailable for this result.</p>;
-  const icons: Record<string, string> = { 'Recent Form (L10)': '↗', 'Long-Term Baseline (Season)': '◎', 'Projection vs Line': '◇', 'Opponent Matchup': '⬢', 'Expected Role': '●', 'Price Value': '$' };
-  return (
-    <div className="divide-y divide-white/6">
-      {reasons.map((entry) => (
-        <button key={entry.signal} onClick={() => onJump(SIGNAL_TAB_MAP[entry.signal] ?? 'research')} className="flex w-full items-start gap-3 py-2.5 text-left transition hover:bg-white/[0.03]">
-          <span className="mt-0.5 text-emerald-400">{icons[entry.signal] ?? '•'}</span>
-          <span className="min-w-0">
-            <span className="block text-xs font-bold uppercase tracking-[0.08em] text-white">{entry.signal}</span>
-            <span className="mt-0.5 block text-sm text-slate-400">{entry.detail}</span>
-          </span>
-        </button>
-      ))}
-    </div>
-  );
-}
-
-function StructuredPickCard({ result, index, expanded, selectedForCompare, onToggle, onCompare }: {
-  result: UiAiResult;
-  index: number;
-  expanded: boolean;
-  selectedForCompare: boolean;
-  onToggle: () => void;
-  onCompare: (id: string) => void;
-}) {
-  const { prop, eliteResearch: analysis, deepResearch } = result;
-  const source = result.sourceRecord;
-  const nbaPrediction = source?.nbaPrediction ?? null;
-  const tier: PickTier = source?.pickTier ?? (source?.eliteQualified ? 'ELITE' : 'PASS');
-  const tierStyle = PICK_TIER_STYLES[tier];
-  const price = source?.odds ?? (prop.researchSide === 'Under' ? prop.underOdds : prop.overOdds);
-  const edge = analysis?.priceEdgePercent ?? deepResearch?.priceEdgePercent ?? null;
-  const profile = source?.nflResearchProfile;
-  const reasons = profile?.evidence.for.slice(0, 3).map((entry) => entry.statement) ?? [];
-  if (reasons.length === 0) reasons.push(deepResearch?.evidenceBoard.find((entry) => entry.status === 'agree')?.detail ?? result.matchReasons[0] ?? 'Research evidence unavailable.');
-  const risk = profile?.evidence.against[0]?.statement ?? deepResearch?.howItLoses?.[0] ?? result.riskNotes[0] ?? 'Risk detail unavailable.';
-
-  return (
-    <article className={`rounded-2xl border bg-[#08120f] p-4 transition ${tierStyle.border} ${expanded ? 'shadow-[0_12px_40px_rgba(0,0,0,0.25)]' : 'hover:border-white/20'}`}>
-      <div className="flex items-start gap-3">
-        <PlayerHeadshot sport={prop.sport} playerId={prop.playerId} playerName={prop.player} teamId={prop.teamId} teamName={prop.team} size={64} className="ring-1 ring-white/10" />
+    <article className="rounded-2xl border border-white/15 bg-[#0f1216] p-3 sm:px-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="flex h-10 min-w-10 shrink-0 items-center justify-center rounded-lg bg-zinc-700 px-2 text-sm font-bold text-white">#{rank}</span>
+        <PlayerHeadshot sport="NBA" playerId={card.playerId} playerName={card.player} size={56} />
+        {teamAbbreviation && <NBATeamLogo key={teamAbbreviation} abbreviation={teamAbbreviation} />}
         <div className="min-w-0 flex-1">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <p className={`text-[10px] font-bold uppercase tracking-[0.16em] ${result.closestMiss ? 'text-amber-300' : tierStyle.label}`}>#{source?.rank ?? index + 1} · {result.closestMiss ? 'Closest Research Miss' : tier}</p>
-              <h3 className="text-lg font-black leading-tight text-white [overflow-wrap:anywhere]">{prop.player}</h3>
-              <p className="mt-0.5 text-xs leading-snug text-slate-400">{prop.team}{prop.opponent && prop.opponent !== 'Unavailable' ? ` vs ${prop.opponent}` : ''}</p>
-              {prop.sport === 'NFL' && <p className="mt-1 text-[9px] font-semibold uppercase text-slate-500">{profile?.researchMode === 'DEEP' ? 'DEEP RESEARCH' : 'STANDARD RESEARCH'}</p>}
-            </div>
-            <span className={`shrink-0 rounded-full border px-2 py-1 text-[10px] font-black ${tierStyle.badge}`}>{tier}{tier === 'NUKE' ? ` · ${source?.tierScore ?? analysis?.researchScore}/100` : ''}</span>
+          <h3 className="text-lg font-bold leading-tight text-white">{card.player}</h3>
+          <p className="mt-0.5 text-xs text-zinc-400">{card.team} vs {card.opponent} · Game time unavailable</p>
+          <p className="mt-0.5 text-base font-semibold leading-tight text-zinc-200">{card.market.replaceAll("_", " ")} — {card.side} {number(card.line)}</p>
+        </div>
+        <div className="text-xs font-semibold text-amber-200">Historical · Expired · Unvalidated
+          {card.lowThreshold && <p className="mt-1 text-emerald-400">LOW THRESHOLD</p>}
+        </div>
+      </div>
+      <div className="mt-3 grid grid-cols-2 gap-2 border-t border-white/5 pt-3 text-xs sm:grid-cols-4">
+        <div><p className="text-zinc-400">Archived projection</p><p className="mt-0.5 text-sm font-semibold text-zinc-200">{number(card.projectedStat)}</p></div>
+        <div><p className="text-zinc-400">Est. probability</p><p className="mt-0.5 text-sm font-semibold text-zinc-200">{percent(card.probability)} <span className="text-xs font-normal text-zinc-500">· push {percent(card.pushProbability)}</span></p></div>
+        <div><p className="text-zinc-400">Hypothetical EV</p><p className="mt-0.5 text-sm font-semibold text-zinc-200">{number(card.hypotheticalExpectedValuePercent, "%")}</p></div>
+        <div><p className="font-semibold text-zinc-300">Archived odds · {card.book}</p><p className="mt-0.5 text-base font-bold text-white">{card.americanOdds > 0 ? "+" : ""}{card.americanOdds}</p></div>
+      </div>
+      <details className="group mt-3 border-t border-white/5 pt-2" onToggle={event => setExpanded(event.currentTarget.open)}>
+        <summary className="cursor-pointer text-xs font-semibold text-emerald-300 hover:text-emerald-200">Explanation, sources &amp; outcome</summary>
+        {expanded && <div className="mt-4 space-y-4 text-sm leading-relaxed text-zinc-300">
+          <div><p className="mb-1 text-xs font-semibold uppercase tracking-wider text-zinc-500">Archived explanation</p>{card.explanations.length ? <ul className="list-disc space-y-1 pl-4">{card.explanations.map((text, i) => <li key={i}>{text}</li>)}</ul> : <p>Unavailable.</p>}</div>
+          <p>Sample size: {card.sampleSize} · Reliability: {card.reliability} · Captured EV: {number(card.capturedExpectedValuePercent, "%")}. Estimates are unvalidated.</p>
+          <div><p className="mb-1 text-xs font-semibold uppercase tracking-wider text-zinc-500">Missing context</p>{card.contextMissing.length ? <ul className="list-disc space-y-1 pl-4">{card.contextMissing.map((text, i) => <li key={i}>{text}</li>)}</ul> : <p>None listed in the archive; this does not establish completeness.</p>}</div>
+          <div><p className="mb-1 text-xs font-semibold uppercase tracking-wider text-zinc-500">Sources · {evidence.length} shown / {card.evidenceCount} recorded</p>
+            {evidence.length ? <ul className="space-y-3">{evidence.map((item, i) => <li key={i}><p>{item.detail} <span className="text-zinc-500">({item.state})</span></p>{item.capturedValue != null && <p className="break-words text-xs text-zinc-300">{item.metric ?? "Captured value"}: {item.capturedValue}</p>}{item.missingReasons.map((reason, j) => <p className="text-zinc-400" key={j}>Missing: {reason}</p>)}{item.sourceRefs.map((source, j) => {
+              const href = safeUrl(source.url);
+              return <p className="text-xs text-zinc-400" key={j}>{href ? <a href={href} target="_blank" rel="noopener noreferrer" className="text-emerald-300 underline underline-offset-2">{source.provider}</a> : source.provider}{source.updatedAt ? ` · ${source.updatedAt}` : ""}</p>;
+            })}</li>)}</ul> : <p>No source details supplied.</p>}
           </div>
-          <p className="mt-3 text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">{prop.sport} · {prop.propType}</p>
-          <div className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-            <span className="text-2xl font-black text-white">{prop.researchSide.toUpperCase()} {prop.line}</span>
-            <span className="text-sm font-bold text-emerald-300">{odds(price)}</span>
-            <span className="text-xs text-slate-500">{prop.sportsbookName ?? 'Sportsbook unavailable'}</span>
-          </div>
-          <p className="mt-1 break-words text-xs text-slate-500">Quote updated: {source?.retrievedAt && Number.isFinite(Date.parse(source.retrievedAt)) ? new Date(source.retrievedAt).toISOString() : 'Unavailable'}</p>
-        </div>
-      </div>
-
-      <div className="mt-4 grid grid-cols-2 divide-x divide-y divide-white/8 border-y border-white/8 py-2 text-center sm:grid-cols-6 sm:divide-y-0">
-        <div><p className="text-[9px] uppercase text-slate-500">Score</p><p className={`mt-1 font-black ${tierStyle.accent}`}>{source?.tierScore ?? analysis?.researchScore ?? result.matchScore}{tier === 'NUKE' ? '/100' : ''}</p></div>
-        <div><p className="text-[9px] uppercase text-slate-500">Probability</p><p className={`mt-1 font-black ${tier === 'NUKE' ? 'text-amber-200' : 'text-emerald-300'}`}>{pct(analysis?.trueProbability)}</p></div>
-        <div><p className="text-[9px] uppercase text-slate-500">Implied</p><p className="mt-1 font-black text-white">{pct(profile?.market.value?.impliedProbability ?? analysis?.breakEvenProbability)}</p></div>
-        <div><p className="text-[9px] uppercase text-slate-500">Edge</p><p className="mt-1 font-black text-white">{pct(edge)}</p></div>
-        <div><p className="text-[9px] uppercase text-slate-500">EV</p><p className="mt-1 font-black text-white">{pct(analysis?.evPercent)}</p></div>
-        <div><p className="text-[9px] uppercase text-slate-500">Trap</p><p className="mt-1 font-black text-amber-300">{analysis?.trapRisk ?? 'Unavailable'}</p></div>
-      </div>
-
-      {prop.sport === 'NBA' && nbaPrediction && <div className="mt-3 space-y-2 border-b border-white/8 pb-3">
-        <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
-          <div><p className="text-[9px] uppercase text-slate-500">Push</p><p className="mt-1 font-bold text-white">{nbaPrediction.probabilities ? pct(nbaPrediction.probabilities.push * 100) : 'Unavailable'}</p></div>
-          <div><p className="text-[9px] uppercase text-slate-500">Fair odds</p><p className="mt-1 font-bold text-white">{nbaPrediction.fairAmericanOdds == null ? 'Unavailable' : odds(nbaPrediction.fairAmericanOdds)}</p></div>
-          <div><p className="text-[9px] uppercase text-slate-500">Push-aware EV</p><p className={`mt-1 font-bold ${(nbaPrediction.expectedValuePercent ?? -1) > 0 ? 'text-emerald-300' : 'text-slate-300'}`}>{pct(nbaPrediction.expectedValuePercent)}</p></div>
-          <div><p className="text-[9px] uppercase text-slate-500">Phase / price</p><p className="mt-1 font-bold text-white">{nbaPrediction.targetPhase.replace('_', ' ')} / {nbaPrediction.quoteStatus}</p></div>
-        </div>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-slate-500">
-          <span>{nbaPrediction.modelVersion} · {nbaPrediction.validationStatus}</span>
-          <span>n={nbaPrediction.sampleSize} · minutes n={nbaPrediction.minutesSampleSize}</span>
-          {source?.nbaInjuryEvidence && <span>Availability: {source.nbaInjuryEvidence.replaceAll('_', ' ')}</span>}
-          {source?.retrievedAt && <span>Quote {new Date(source.retrievedAt).toLocaleString()}</span>}
-        </div>
-        {nbaPrediction.contextEvidence.length > 0 && <div className="space-y-1 text-xs text-slate-300">
-          {nbaPrediction.contextEvidence.slice(0, 2).map((evidence) => <p key={evidence.id}><span className="font-semibold text-emerald-300">{evidence.kind}/{evidence.state}:</span> {evidence.detail}</p>)}
+          <div><p className="mb-1 text-xs font-semibold uppercase tracking-wider text-zinc-500">Historical outcome · settlement unverified</p><p>{card.result.status === "GRADED" ? `Archive grade: ${card.result.grade ?? "unavailable"} · actual: ${number(card.result.actual)}` : "Outcome unavailable or rejected."} {card.result.reason ? `Reason: ${card.result.reason}` : ""} {resultUrl && <a href={resultUrl} target="_blank" rel="noopener noreferrer" className="text-emerald-300 underline underline-offset-2">Outcome source</a>}</p></div>
         </div>}
-        {nbaPrediction.intelligenceEvidence.length > 0 && <div className="space-y-1 text-xs text-slate-300">
-          {nbaPrediction.intelligenceEvidence.slice(0, 2).map((evidence) => <p key={evidence.id}><span className="font-semibold text-amber-300">{evidence.kind}/{evidence.direction}:</span> {evidence.detail}</p>)}
-        </div>}
-        {nbaPrediction.contextMissing.length > 0 && <p className="text-[10px] text-slate-500">Context gaps: {nbaPrediction.contextMissing.slice(0, 3).join('; ')}</p>}
-        <p className="text-[10px] text-amber-200">Probability model is UNVALIDATED; this estimate is not proven accuracy.</p>
-      </div>}
-
-      {prop.sport === 'MLB' && source?.mlbContext && <MLBContextFacts context={source.mlbContext} />}
-      {prop.sport === 'NFL' && source?.nflKickingResearch && <NFLKickingResearch research={source.nflKickingResearch} />}
-
-      <div className="mt-3 space-y-2 text-xs leading-5">
-        {reasons.map((reason, reasonIndex) => <p key={`${reasonIndex}-${reason}`} className="text-slate-300"><span className="font-bold text-emerald-300">{reasonIndex === 0 ? 'Why:' : 'Also:'}</span> {reason}</p>)}
-        <p className="text-slate-400"><span className="font-bold text-amber-300">Risk:</span> {risk}</p>
-        {prop.sport === 'NFL' && source?.correlationGroups?.map(group => <p key={group.id} className="text-amber-200"><span className="font-bold">Correlated:</span> {group.label} · {group.relatedPlays} linked plays, not independent bets.</p>)}
-        {tier === 'PASS' && <p className="rounded-lg border border-rose-400/20 bg-rose-400/5 px-2 py-1.5 text-rose-200"><span className="font-bold">PASS:</span> {(source?.tierRequirementsFailed ?? source?.rejectionReasons ?? analysis?.rejectedReasons ?? []).join(' + ') || 'Publication requirements were not met.'}</p>}
-      </div>
-
-      <div className="mt-4 flex items-center justify-between gap-2">
-        <button onClick={onToggle} className="rounded-xl bg-emerald-400 px-3 py-2 text-xs font-black text-slate-950 hover:bg-emerald-300">{expanded ? 'Close Research' : 'View Full Research'}</button>
-        <button onClick={() => onCompare(prop.id)} className={`rounded-xl border px-3 py-2 text-xs font-bold ${selectedForCompare ? 'border-emerald-400/50 text-emerald-300' : 'border-white/10 text-slate-400 hover:text-white'}`}>{selectedForCompare ? 'Selected' : 'Compare'}</button>
-      </div>
-      {prop.sport === 'NFL' && source?.availablePrices && <NFLSportsbookPrices prices={source.availablePrices} primary={source.book} />}
+      </details>
     </article>
   );
 }
 
-function ResearchRow({ title, status, children, defaultOpen = false }: { title: string; status: ResearchSectionStatus; children: React.ReactNode; defaultOpen?: boolean }) {
+function LivePlayerResearchCard({ player }: { player: LiveGame["playerMarkets"][number] }) {
+  const [expanded, setExpanded] = useState(false);
+  const [evidenceExpanded, setEvidenceExpanded] = useState(false);
   return (
-    <details open={defaultOpen} className="group rounded-2xl border border-white/8 bg-white/[0.025]">
-      <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3">
-        <div className="flex items-center gap-3">
-          <span className="text-sm font-bold text-white">{title}</span>
-          <SectionStatusBadge status={status} />
+    <details className="rounded-xl border border-white/5 bg-black/10 p-3"
+      onToggle={event => {
+        const isOpen = event.currentTarget.open;
+        setExpanded(isOpen);
+        if (!isOpen) setEvidenceExpanded(false);
+      }}>
+      <summary className="cursor-pointer text-sm font-semibold text-zinc-200">{player.playerName} <span className="font-normal text-zinc-500">· {player.markets.filter(market => market.projection !== null).length}/11 markets projected</span></summary>
+      {expanded ? <>
+        <div className="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+          {player.markets.map(market => <div key={market.id} className="rounded-lg border border-white/5 p-3">
+            <p className="text-xs font-semibold text-zinc-300">{market.label}</p>
+            <p className="mt-1 text-sm text-white">{number(market.projection)} <span className="text-xs text-zinc-500">± {number(market.uncertainty)}</span></p>
+            <p className="mt-1 text-[11px] text-zinc-500">Minutes {number(market.expectedMinutes)} · sample {market.usableSampleSize}/{market.sampleSize} · {market.reliability.toLowerCase()}</p>
+            <p className="mt-1 text-[10px] font-semibold uppercase tracking-wider text-amber-200">Unvalidated research</p>
+            {market.reasons.length > 0 ? <p className="mt-1 text-[11px] text-zinc-500">{market.reasons.join(" · ")}</p> : null}
+          </div>)}
         </div>
-        <span className="text-slate-500 transition group-open:rotate-180">⌄</span>
-      </summary>
-      <div className="border-t border-white/6 px-4 py-4">{children}</div>
+        <details className="mt-3 border-t border-white/5 pt-3"
+          onToggle={event => setEvidenceExpanded(event.currentTarget.open)}>
+          <summary className="cursor-pointer text-xs font-semibold text-emerald-300">Research evidence &amp; supporting sources ({player.evidence.length})</summary>
+          {evidenceExpanded ? <ul className="mt-3 space-y-3 text-xs text-zinc-300">
+            {player.evidence.map(item => <li key={item.id}>
+              <p>{item.detail} <span className="text-zinc-500">({item.state.toLowerCase()})</span></p>
+              {item.value !== null && item.value !== undefined ? <p className="mt-1 text-zinc-400">{item.metric}: {typeof item.value === "string" ? item.value : JSON.stringify(item.value)}</p> : null}
+              {item.missingReasons.map((reason, index) => <p key={index} className="mt-1 text-amber-100/70">Missing: {reason}</p>)}
+              <ul className="mt-1 flex flex-wrap gap-x-4 gap-y-1">{item.sourceRefs.map((source, index) => {
+                const href = safeUrl(source.url);
+                return <li key={`${source.url}-${index}`}>{href ? <a href={href} target="_blank" rel="noopener noreferrer" className="text-emerald-300 underline underline-offset-2">{source.provider} · {source.fetchedAt} · {source.freshness.toLowerCase()}</a> : <span>{source.provider} · {source.fetchedAt} · {source.freshness.toLowerCase()}</span>}</li>;
+              })}</ul>
+            </li>)}
+            {player.evidence.length === 0 ? <li>No individual research evidence was available for this player.</li> : null}
+          </ul> : null}
+        </details>
+      </> : null}
     </details>
   );
 }
 
-function nflLayerStatus(status: NFLResearchProfile['market']['status']): ResearchSectionStatus {
-  if (status === 'AVAILABLE') return 'STRONG';
-  if (status === 'PARTIAL_DATA') return 'PARTIAL DATA';
-  if (status === 'NOT_APPLICABLE') return 'NEUTRAL';
-  return 'UNAVAILABLE';
-}
-
-function NFLProfileMetric({ label, value, showUnavailable = false }: { label: string; value: unknown; showUnavailable?: boolean }) {
-  if (value == null || value === '' || value === 'Unavailable') return showUnavailable ? <MetricTile label={label} value="Unavailable" /> : null;
-  return <MetricTile label={label} value={typeof value === 'object' ? JSON.stringify(value) : String(value)} />;
-}
-
-function hasNFLUsage(value: { lastGame: number | null; l3: number | null; l5: number | null; season: number | null } | undefined) {
-  return value != null && [value.lastGame, value.l3, value.l5, value.season].some((entry) => entry != null);
-}
-
-function NFLResearchProfileDetails({ profile }: { profile: NFLResearchProfile }) {
-  const show = (value: unknown) => value == null || value === '' ? 'Unavailable' : typeof value === 'object' ? JSON.stringify(value) : String(value);
-  const usageText = (value: { lastGame: number | null; l3: number | null; l5: number | null; season: number | null } | undefined) =>
-    value ? `${show(value.lastGame)} / ${show(value.l3)} / ${show(value.l5)} / ${show(value.season)}` : 'Unavailable';
-  const list = (items: string[] | undefined, empty = 'Unavailable') => items?.length
-    ? <ul className="space-y-1 text-sm text-slate-300">{items.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul>
-    : <p className="text-sm text-slate-500">{empty}</p>;
-  const role = profile.role.value;
-  const market = profile.market.value;
-  const script = profile.gameScript.value;
-  const gameEnvironment = profile.gameEnvironmentModel ?? profile.projectionModel?.gameEnvironmentModel ?? script?.environmentModel;
-  const scheme = profile.schemeMatchup.value;
-  const matchup = profile.matchupModel ?? profile.projectionModel?.matchupModel ?? scheme?.matchupAnalysis;
-  const trench = profile.trench.value;
-  const injuries = profile.injuryNetwork.value;
-  const practice = profile.practice.value;
-  const weather = profile.weather.value;
-  const movement = profile.marketIntelligence.value;
-  const seasonContextLayer = profile.seasonContext;
-  const seasonContext = seasonContextLayer?.value;
-  const gates = Object.entries(profile.hardGates) as Array<[keyof NFLResearchProfile['hardGates'], NFLResearchProfile['hardGates'][keyof NFLResearchProfile['hardGates']]]>;
-
-  return <div className="space-y-2 border-t border-white/8 pt-4">
-    <p className="text-[10px] font-semibold uppercase text-slate-400">{profile.researchMode === 'DEEP' ? 'Deep Research' : 'Standard Research'}</p>
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <p className="text-xs font-bold uppercase text-emerald-300">NFL Research · {profile.sportFilterVersion}</p>
-      <p className="text-xs text-slate-400">NFL weighted score: {profile.score.score == null ? 'Unavailable' : `${profile.score.score}/100 · ${profile.score.classification}`}</p>
-    </div>
-    <p className="text-xs text-amber-200">The NFL score classification is separate from the preserved production Elite threshold ({profile.score.productionEliteBoundary}); the requested score boundary is {profile.score.scoreEliteBoundary}.</p>
-    <ResearchRow title="NFL Score Coverage" status={nflLayerStatus(profile.score.score == null ? 'PARTIAL_DATA' : 'AVAILABLE')}>
-      <div className="space-y-2">{Object.entries(profile.score.components).map(([key, component]) => <div key={key} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 border-b border-white/5 py-2 text-xs sm:grid-cols-[minmax(0,1fr)_auto_auto_auto]"><span className="break-words text-slate-300">{key.replaceAll(/([A-Z])/g, ' $1')}</span><span className="text-white">{component.componentScore == null ? 'Score unavailable' : `${component.componentScore}/100 · ${component.points?.toFixed(1)} pts`}</span><span className="text-slate-400">{component.weight}% weight · {component.evidenceCoverage == null ? 'coverage unavailable' : `${component.evidenceCoverage}% coverage`}</span><span className="text-slate-500">{component.confidence ?? 'confidence unavailable'}</span></div>)}</div>
-      <p className="mt-3 text-xs text-amber-200">Weighted total remains unavailable unless every component has sufficient evidence coverage.</p>
-    </ResearchRow>
-    <ResearchRow title="Season Context" status={nflLayerStatus(seasonContextLayer?.status ?? 'UNAVAILABLE')}>
-      {seasonContext ? <div className="space-y-3">
-        <div className="grid gap-2 sm:grid-cols-2">
-          <NFLProfileMetric label="Season phase" value={`${seasonContext.week == null ? '' : `Week ${seasonContext.week} · `}${seasonContext.phase.replaceAll('_', ' ')}`} />
-          <NFLProfileMetric label="Season / game number" value={seasonContext.season == null ? null : `${seasonContext.season}${seasonContext.gameNumber == null ? '' : ` · Player game ${seasonContext.gameNumber}`}`} />
-          <NFLProfileMetric label="Postseason round" value={seasonContext.playoffRound?.replaceAll('_', ' ')} />
-          <NFLProfileMetric label="Team situation" value={seasonContext.teamSituation} />
-          <NFLProfileMetric label="Context impact" value={seasonContext.impact === 'NEUTRAL' ? 'No material season-context adjustment identified.' : seasonContext.impact} />
-          <NFLProfileMetric label="Confidence" value={seasonContext.confidence} />
-          <NFLProfileMetric label="Projection adjustment" value={seasonContext.projectionAdjustment == null ? 'None; no validated phase adjustment is applied.' : seasonContext.projectionAdjustment} />
+function LiveGameResearchCard({ game }: { game: LiveGame }) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <details className="rounded-2xl border border-white/10 bg-[#101512] p-4 sm:p-5"
+      onToggle={event => setExpanded(event.currentTarget.open)}>
+      <summary className="cursor-pointer list-none">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div><h3 className="font-semibold text-white">{game.matchup}</h3><p className="mt-1 text-xs text-zinc-500">{game.tipoff} · {game.playerCount} players in roster · {game.sources.length} supporting sources</p></div>
+          <span className="rounded-full border border-amber-400/20 bg-amber-400/5 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-amber-200">{game.status.toLowerCase().replaceAll("_", " ")}</span>
         </div>
-        {seasonContext.playerContext.length > 0 && <div><p className="mb-1 text-[10px] font-bold uppercase text-slate-500">Player Context</p>{list(seasonContext.playerContext)}</div>}
-        {seasonContext.phaseHistory.length > 0 && <div><p className="mb-1 text-[10px] font-bold uppercase text-slate-500">Season-Phase Evidence</p>{list(seasonContext.phaseHistory)}</div>}
-        {seasonContext.notes.length > 0 && <div><p className="mb-1 text-[10px] font-bold uppercase text-amber-200">Context / Counter-Case</p>{list(seasonContext.notes)}</div>}
-        {seasonContext.missingData.length > 0 && <div><p className="mb-1 text-[10px] font-bold uppercase text-slate-500">Unavailable To DeepSide</p>{list(seasonContext.missingData)}</div>}
-      </div> : <p className="text-sm text-slate-400">No material season-context adjustment identified.</p>}
-    </ResearchRow>
-    <ResearchRow title="Projected Opportunity" status={profile.projectionModel ? 'PARTIAL DATA' : 'UNAVAILABLE'}>
-      {profile.projectionModel ? <div className="space-y-3">
-        <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
-          <NFLProfileMetric label="Projection model" value={profile.projectionModel.modelType.replaceAll('_', ' ')} />
-          <NFLProfileMetric label={profile.projectionModel.opportunityLabel ?? 'Expected opportunity'} value={num(profile.projectionModel.expectedOpportunity, 1)} />
-          <NFLProfileMetric label={profile.projectionModel.efficiencyLabel ?? 'Expected efficiency'} value={profile.projectionModel.expectedEfficiency == null ? null
-            : ['Catch rate', 'Completion rate'].includes(profile.projectionModel.efficiencyLabel ?? '')
-              ? `${(profile.projectionModel.expectedEfficiency * 100).toFixed(1)}%` : num(profile.projectionModel.expectedEfficiency, 2)} />
-          <NFLProfileMetric label="Opportunity projection" value={profile.projectionModel.opportunityProjection} />
-          <NFLProfileMetric label="Historical baseline" value={profile.projectionModel.historicalBaseline} />
-          <NFLProfileMetric label="Final projection" value={profile.projectionModel.finalProjection} />
-          <NFLProfileMetric label="Opportunity sample · current / prior" value={`${profile.projectionModel.currentSeasonOpportunityGames} / ${profile.projectionModel.priorSeasonOpportunityGames}`} />
-          <NFLProfileMetric label="Projection uncertainty" value={profile.projectionModel.uncertainty} />
-          <NFLProfileMetric label="Opportunity confidence" value={profile.projectionModel.confidence} />
-          <NFLProfileMetric label="Calibration status" value={profile.projectionModel.calibrationStatus} />
-          <NFLProfileMetric label="Season phase" value={profile.projectionModel.seasonPhase.replaceAll('_', ' ')} />
+      </summary>
+      {expanded ? <>
+        {game.gameModel ? <div className="mt-4 grid grid-cols-2 gap-3 border-t border-white/5 pt-4 text-xs sm:grid-cols-4">
+          <p className="col-span-full text-zinc-500">Game model: {game.gameModel.status.toLowerCase().replaceAll("_", " ")} · unvalidated</p>
+          <div><p className="text-zinc-500">Home projection</p><p className="mt-1 text-zinc-200">{number(game.gameModel.projectedHomeScore)}</p></div>
+          <div><p className="text-zinc-500">Away projection</p><p className="mt-1 text-zinc-200">{number(game.gameModel.projectedAwayScore)}</p></div>
+          <div><p className="text-zinc-500">Total projection</p><p className="mt-1 text-zinc-200">{number(game.gameModel.projectedTotal)}</p></div>
+          <div><p className="text-zinc-500">Unvalidated home-win estimate</p><p className="mt-1 text-zinc-200">{game.gameModel.homeWinProbability === null ? "Unavailable" : percent(game.gameModel.homeWinProbability)}</p></div>
+        </div> : null}
+        {game.sources.length > 0 ? <div className="mt-4 border-t border-white/5 pt-3 text-xs text-zinc-400">
+          <p className="font-semibold uppercase tracking-wider text-zinc-500">Game sources</p>
+          <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-2">{game.sources.map(source => {
+            const href = safeUrl(source.url);
+            return <li key={`${source.sha256}-${source.url}`}>{href ? <a href={href} target="_blank" rel="noopener noreferrer" className="text-emerald-300 underline underline-offset-2">{source.provider} · {source.capturedAt}</a> : <span>{source.provider} · {source.capturedAt}</span>}</li>;
+          })}</ul>
+        </div> : null}
+        {game.contextFailureCode ? <p className="mt-3 text-xs text-amber-200">Context limitation: {game.contextFailureCode}</p> : null}
+        {game.teamFailures.length > 0 ? <p className="mt-2 text-xs text-amber-200">Team data limitations: {game.teamFailures.join(", ")}</p> : null}
+        <div className="mt-4 space-y-2 border-t border-white/5 pt-3">
+          {game.playerMarkets.map(player => <LivePlayerResearchCard key={`${game.gameId}-${player.playerId}`} player={player} />)}
         </div>
-        <p className="text-xs leading-relaxed text-slate-400">{profile.projectionModel.modelType === 'HISTORICAL_BASELINE_ONLY'
-          ? 'Historical baseline only; sufficient paired opportunity data is unavailable.'
-          : `Expected production combines recorded player opportunity and observed efficiency with the historical baseline. Opportunity confidence is ${profile.projectionModel.confidence.toLowerCase()}; advanced participation metrics remain unavailable.`}</p>
-        {profile.projectionModel.notes.map((note) => <p key={note} className="text-xs text-slate-300">{note}</p>)}
-        {profile.projectionModel.missingInputs.length > 0 && <div><p className="mb-1 text-[10px] font-bold uppercase text-amber-200">Unavailable Opportunity Inputs</p>{list(profile.projectionModel.missingInputs)}</div>}
-      </div> : <p className="text-sm text-slate-400">Opportunity decomposition unavailable; historical projection only.</p>}
-    </ResearchRow>
-    <ResearchRow title="Role / Opportunity" status={nflLayerStatus(profile.role.status)}>
-      <div className="grid gap-2 sm:grid-cols-2"><NFLProfileMetric label="Role / trend" value={`${role?.roleStatus ?? ''}${role?.roleTrend ? ` / ${role.roleTrend}` : ''}`} /><NFLProfileMetric label="Current-season role stability" value={role?.roleStability} /><NFLProfileMetric label="Confidence" value={role?.roleConfidence} />
-        {role?.position === 'QB' && <>{hasNFLUsage(role.positionUsage.passAttempts) && <NFLProfileMetric label="Pass attempts · last game / L3 / L5 / season" value={usageText(role.positionUsage.passAttempts)} />}{hasNFLUsage(role.positionUsage.rushingAttempts) && <NFLProfileMetric label="Rushing attempts · last game / L3 / L5 / season" value={usageText(role.positionUsage.rushingAttempts)} />}</>}
-        {role?.position === 'RB' && <>{hasNFLUsage(role.positionUsage.rushingAttempts) && <NFLProfileMetric label="Carries · last game / L3 / L5 / season" value={usageText(role.positionUsage.rushingAttempts)} />}{hasNFLUsage(role.positionUsage.touches) && <NFLProfileMetric label="Touches · last game / L3 / L5 / season" value={usageText(role.positionUsage.touches)} />}{hasNFLUsage(role.positionUsage.targets) && <NFLProfileMetric label="Targets · last game / L3 / L5 / season" value={usageText(role.positionUsage.targets)} />}{hasNFLUsage(role.positionUsage.receptions) && <NFLProfileMetric label="Receptions · last game / L3 / L5 / season" value={usageText(role.positionUsage.receptions)} />}{hasNFLUsage(role.positionUsage.touchdowns) && <NFLProfileMetric label="Touchdowns · last game / L3 / L5 / season" value={usageText(role.positionUsage.touchdowns)} />}</>}
-        {(role?.position === 'WR' || role?.position === 'TE') && <>{hasNFLUsage(role.positionUsage.targets) && <NFLProfileMetric label="Targets · last game / L3 / L5 / season" value={usageText(role.positionUsage.targets)} />}{hasNFLUsage(role.positionUsage.receptions) && <NFLProfileMetric label="Receptions · last game / L3 / L5 / season" value={usageText(role.positionUsage.receptions)} />}{hasNFLUsage(role.positionUsage.touchdowns) && <NFLProfileMetric label="Touchdowns · last game / L3 / L5 / season" value={usageText(role.positionUsage.touchdowns)} />}</>}
-        <NFLProfileMetric label="Snap share" value={role?.snapShare} /><NFLProfileMetric label="Route participation" value={role?.routeParticipation} /><NFLProfileMetric label="Target share / air yards" value={role?.targetShare ?? role?.airYardShare} /></div>
-      <div className="mt-3">{list(role?.roleEvidence)}</div><div className="mt-2">{list(role?.roleStabilityEvidence)}</div><div className="mt-2">{list(profile.role.missingFields)}</div>
-    </ResearchRow>
-    <ResearchRow title="Game Script" status={nflLayerStatus(profile.gameScript.status)}>
-      {script?.thesis && <p className="text-sm text-slate-300">{script.thesis}</p>}
-      <div className="mt-2 grid gap-2 sm:grid-cols-2">
-        <NFLProfileMetric label="Candidate spread" value={gameEnvironment?.inputs.candidateSpread} />
-        <NFLProfileMetric label="Game total" value={gameEnvironment?.inputs.total ?? script?.total} />
-        <NFLProfileMetric label="Derived team / opponent total" value={gameEnvironment?.inputs.teamTotal == null ? null : `${gameEnvironment.inputs.teamTotal} / ${show(gameEnvironment.inputs.opponentTeamTotal)}`} />
-        <NFLProfileMetric label="Market-implied leader" value={gameEnvironment?.inputs.expectedLeader ?? script?.expectedLeader} />
-        <NFLProfileMetric label="Expected margin" value={gameEnvironment?.inputs.expectedMargin} />
-        <NFLProfileMetric label="Expected script" value={gameEnvironment?.expectedScript.replaceAll('_', ' ')} />
-        <NFLProfileMetric label="Projected team plays" value={gameEnvironment?.expectedTeamVolume.plays} showUnavailable />
-        <NFLProfileMetric label="Projected team pass / rush attempts" value={gameEnvironment?.expectedTeamVolume.passAttempts == null ? null : `${gameEnvironment.expectedTeamVolume.passAttempts} / ${show(gameEnvironment.expectedTeamVolume.rushAttempts)}`} showUnavailable />
-        <NFLProfileMetric label="Expected possessions" value={gameEnvironment?.expectedTeamVolume.possessions} showUnavailable />
-        <NFLProfileMetric label="Script confidence" value={gameEnvironment?.confidence ?? (script?.confidence === 'UNKNOWN' ? null : script?.confidence)} />
-        <NFLProfileMetric label="Player opportunity · base / script" value={gameEnvironment?.phase2Opportunity == null ? null : `${gameEnvironment.phase2Opportunity} / ${show(gameEnvironment.expectedPlayerOpportunity)}`} />
-        <NFLProfileMetric label="Volume adjustment" value={gameEnvironment ? gameEnvironment.volumeAdjustment : null} />
-      </div>
-      {gameEnvironment ? <div className="mt-3 space-y-3">
-        <p className="text-xs text-slate-500">{gameEnvironment.snapshotOnly ? 'Saved script snapshot' : 'Game environment'} · {gameEnvironment.evaluatedAt}</p>
-        <p className="text-sm text-slate-300">{gameEnvironment.passRushEnvironment}</p>
-        <p className="text-xs text-slate-400">{gameEnvironment.adjustmentReason}</p>
-        {list(gameEnvironment.evidence)}
-        <div><p className="mb-1 text-[10px] font-bold uppercase text-amber-200">Game-Flow Counter-Case</p>{list(gameEnvironment.counterCase)}</div>
-        {gameEnvironment.scenarios.length > 0 && <div className="space-y-2"><p className="text-[10px] font-bold uppercase text-slate-400">Deep Script Scenarios</p>{gameEnvironment.scenarios.map((scenario) => <div key={scenario.name} className="border-l border-white/15 pl-3"><p className="text-xs font-semibold text-slate-200">{scenario.name} · {scenario.scoreState}</p><p className="text-sm text-slate-300">{scenario.opportunityImpact}</p></div>)}<p className="text-xs text-slate-500">Conditional scenarios; probabilities and projection ranges are unavailable.</p></div>}
-        <div><p className="mb-1 text-[10px] font-bold uppercase text-slate-400">Missing Game-Script Inputs</p>{list(gameEnvironment.missingInputs)}</div>
-      </div> : <div className="mt-2">{list(script?.evidence)}{list(profile.gameScript.missingFields)}</div>}
-    </ResearchRow>
-    <ResearchRow title="Scheme Matchup" status={nflLayerStatus(profile.schemeMatchup.status)}>
-      {matchup && <div className="mb-3 space-y-2">
-        <p className="text-xs text-slate-500">{matchup.snapshotOnly ? 'Saved matchup snapshot' : 'Matchup analysis'} · {matchup.evaluatedAt}</p>
-        <div className="grid gap-2 sm:grid-cols-2"><NFLProfileMetric label="Overall" value={matchup.overall === 'UNASSESSED' ? 'Partial evidence · not graded' : matchup.overall} /><NFLProfileMetric label="Matchup confidence" value={matchup.confidence} /><NFLProfileMetric label="Defensive state" value={matchup.defensiveState} /><NFLProfileMetric label="Efficiency adjustment" value={`${(matchup.efficiencyAdjustment * 100).toFixed(2)}%`} /><NFLProfileMetric label="Phase 2 → final projection" value={matchup.phase2Projection == null ? null : `${matchup.phase2Projection.toFixed(2)} → ${matchup.finalProjection?.toFixed(2) ?? 'Unavailable'}`} /></div>
-        <p className="text-sm text-slate-300">{matchup.playerFit}</p>
-        <p className="text-xs text-slate-400">{matchup.adjustmentReason}</p>
-        <div><p className="mb-1 text-[10px] font-bold uppercase text-amber-200">Counter-Case</p>{list(matchup.counterCase)}</div>
-        <div><p className="mb-1 text-[10px] font-bold uppercase text-slate-400">Missing Matchup Evidence</p>{list(matchup.missingInputs)}</div>
-      </div>}
-      {scheme?.evidenceSummary && <p className="text-sm text-slate-300">{scheme.evidenceSummary}</p>}<div className="mt-2 grid gap-2 sm:grid-cols-2"><NFLProfileMetric label="Evidence strength" value={scheme?.strength} /><NFLProfileMetric label="Measured sack rate" value={scheme?.sackRate} /><NFLProfileMetric label="Coverage rates" value={Object.keys(scheme?.coverageRates ?? {}).length ? scheme?.coverageRates : null} /><NFLProfileMetric label="How player wins" value={scheme?.playerWinMechanism} /></div>{scheme?.aggregateMetrics.map((metric) => <p key={metric.key} className="mt-2 text-xs text-slate-300">{metric.label}: L3 {show(metric.l3.mean)} ({metric.l3.games}), L5 {show(metric.l5.mean)} ({metric.l5.games}), L10 {show(metric.l10.mean)} ({metric.l10.games}), season {show(metric.season.mean)} ({metric.season.games}) · {metric.trend}</p>)}{!scheme?.aggregateMetrics.length && <div className="mt-2">{list(profile.schemeMatchup.missingFields)}</div>}
-    </ResearchRow>
-    <ResearchRow title="Trench / Protection" status={nflLayerStatus(profile.trench.status)}>
-      {matchup && <div className="mb-2 grid gap-2 sm:grid-cols-2"><NFLProfileMetric label="Trench confidence" value={matchup.trenchEvidence.length ? 'LOW · PARTIAL' : 'UNAVAILABLE'} /><NFLProfileMetric label="Pressure / blitz rate" value={null} /></div>}
-      <p className="text-sm text-slate-300">{show(trench?.lineTrenchStatus)} · {show(trench?.lineTrenchImpact)}</p><div className="mt-2">{list(trench?.lineTrenchEvidence)}</div><div className="mt-2">{list(profile.trench.missingFields)}</div>
-    </ResearchRow>
-    <ResearchRow title="Injury Impact" status={nflLayerStatus(profile.injuryNetwork.status)}>
-      {injuries?.length ? <ul className="space-y-2">{injuries.map((item, index) => <li key={`${item.player}-${index}`} className="text-sm text-slate-300">{item.relationship}: {item.player} · {item.position ?? 'position unavailable'} · {item.status} · {item.opportunityImpact ?? 'impact not quantified'}</li>)}</ul> : <p className="text-sm text-slate-500">Unavailable</p>}
-      <div className="mt-2">{list(profile.injuryNetwork.missingFields)}</div>
-    </ResearchRow>
-    <ResearchRow title="Practice Trend" status={nflLayerStatus(profile.practice.status)}>
-      {practice?.evidence.length ? <><p className="text-sm text-slate-300">Practice trend: {practice.trend}</p><ul className="mt-2 space-y-1 text-sm text-slate-300">{practice.evidence.map((item) => <li key={`${item.player}-${item.practiceDate}`}>{item.practiceDate}: {item.player} · {item.participation} · {item.source.source}</li>)}</ul></> : <p className="text-sm text-slate-500">{profile.practice.missingFields.join('; ') || 'No dated practice reports available.'}</p>}
-    </ResearchRow>
-    <ResearchRow title="DeepSide Intelligence" status={nflLayerStatus(profile.intelligence.status)}>
-      {profile.intelligence.value?.length ? <ul className="space-y-2">{profile.intelligence.value.map((item, index) => <li key={`${item.source}-${index}`} className="text-sm text-slate-300"><strong>{item.actionability} ACTIONABILITY · {item.reliability} · {item.direction}</strong><p>{item.quoteOrSummary}</p><p className="text-xs text-slate-500">{item.source} · {item.sourceType} · {item.publishedAt ?? 'publication time unavailable'} · {item.affectedPlayer ?? item.affectedTeam ?? 'subject unavailable'}</p>{item.articleUrl && <a href={item.articleUrl} target="_blank" rel="noreferrer" className="text-xs text-emerald-300 underline">Open source</a>}</li>)}</ul> : <p className="text-sm text-slate-500">{profile.intelligence.status === 'AVAILABLE' ? 'No current tagged player/team stories in the seven-day feed.' : profile.intelligence.missingFields.join(', ') || 'Unavailable'}</p>}
-      {profile.newsImpactSignals.map((item, index) => <p key={`${item.signal}-${index}`} className="mt-2 text-xs text-slate-300">Impact hook: {item.signal} → {item.affectedPlayers.join(', ')} → {item.affectedMarkets.join(', ')} → {item.projectionImpact ?? 'projection impact pending'} · {item.reEvaluationRequired ? 're-evaluation required' : 'no re-evaluation requested'}</p>)}
-    </ResearchRow>
-    <ResearchRow title="Market" status={nflLayerStatus(profile.marketIntelligence.status)}>
-      <div className="grid gap-2 sm:grid-cols-2"><NFLProfileMetric label="Current pick" value={`${show(market?.direction?.toUpperCase())} ${show(market?.line)}`} /><NFLProfileMetric label="Best current price / book" value={`${show(market?.currentPrice)} / ${show(market?.sportsbook)}`} /><NFLProfileMetric label="DeepSide / implied probability" value={market?.trueProbability == null && market?.impliedProbability == null ? null : `${pct(market?.trueProbability)} / ${pct(market?.impliedProbability)}`} /><NFLProfileMetric label="Edge" value={market?.priceEdge == null ? null : pct(market.priceEdge)} /><NFLProfileMetric label="Observed previous → current line" value={movement?.previousLine == null ? null : `${movement.previousLine} → ${show(movement.currentLine)}`} /><NFLProfileMetric label="Previous → current price" value={movement?.previousPrice == null ? null : `${movement.previousPrice} → ${show(movement.currentPrice)}`} /><NFLProfileMetric label="Movement reason" value={movement?.movementReason === 'UNKNOWN' ? null : movement?.movementReason} /><NFLProfileMetric label="Value remains at current line" value={movement?.valueRemains == null ? null : movement.valueRemains ? 'Yes' : 'No'} /></div>
-      {profile.marketIntelligence.missingFields.length > 0 && <p className="mt-2 text-xs text-slate-500">{profile.marketIntelligence.missingFields.join('; ')}. Movement cause is not inferred.</p>}
-    </ResearchRow>
-    <ResearchRow title="Weather" status={nflLayerStatus(profile.weather.status)}>
-      {profile.weather.status === 'NOT_APPLICABLE' ? <p className="text-sm text-slate-400">Indoor venue; no material outdoor weather concern.</p> : <><div className="grid gap-2 sm:grid-cols-2"><NFLProfileMetric label="Venue / roof" value={weather?.venue && weather.roof ? `${weather.venue} / ${weather.roof}` : weather?.venue ?? weather?.roof} /><NFLProfileMetric label="Temperature" value={weather?.temperatureF == null ? null : `${weather.temperatureF}°F`} /><NFLProfileMetric label="Sustained wind / gust" value={weather?.sustainedWindMph == null && weather?.gustMph == null ? null : `${show(weather.sustainedWindMph)} / ${show(weather.gustMph)} mph`} /><NFLProfileMetric label="Precipitation" value={weather?.precipitationInches == null ? null : `${weather.precipitationInches} in`} /></div>{weather?.candidateImpacts.length ? <ul className="mt-2 space-y-1 text-sm text-slate-300">{weather.candidateImpacts.map((impact, index) => <li key={`${impact.market}-${index}`}>{impact.direction}: {impact.statement}</li>)}</ul> : <p className="mt-2 text-xs text-slate-500">{profile.weather.status === 'AVAILABLE' ? 'No material market-specific weather concern.' : profile.weather.missingFields.join('; ')}</p>}</>}
-    </ResearchRow>
-    <ResearchRow title="Evidence For / Counter-Case" status={profile.verdict === 'PLAY' ? 'STRONG' : 'CAUTION'}>
-      <div className="grid gap-4 md:grid-cols-2"><div><p className="mb-2 text-xs font-bold uppercase text-emerald-300">Evidence For</p>{list(profile.evidence.for.map((item) => item.statement))}</div><div><p className="mb-2 text-xs font-bold uppercase text-amber-300">Counter-Case</p>{list(profile.evidence.against.map((item) => item.statement))}</div></div>
-      <p className="mt-3 text-sm font-bold text-white">Verdict: {profile.verdict}</p>
-      <p className="mt-2 text-xs text-slate-400">Conflict status: {profile.evidence.conflictStatus} · {profile.evidence.resolutionReason ?? 'Resolution pending'}</p>
-      {profile.evidence.highestAuthorityEvidence && <p className="mt-1 text-xs text-slate-400">Highest authority: {profile.evidence.highestAuthorityEvidence}</p>}
-      {profile.evidence.conflicts.map((conflict, index) => <p key={`${conflict.topic}-${index}`} className="mt-1 text-xs text-slate-300">{conflict.status} · {conflict.topic} · {conflict.resolutionReason}</p>)}
-      <div className="mt-2 space-y-1">{gates.map(([key, gate]) => <p key={key} className={`text-xs ${gate.passed ? 'text-emerald-300' : 'text-amber-200'}`}>{gate.passed ? 'PASS' : 'BLOCK'} · {key}{gate.reason ? ` · ${gate.reason}` : ''}</p>)}</div>
-    </ResearchRow>
+      </> : null}
+    </details>
+  );
+}
+
+function ArchivedResearchPrices({ research, now }: { research: LiveResearch; now: number }) {
+  const freshness = (expiresAt: string) => Date.parse(expiresAt) <= now
+    ? "Expired — verified at capture; not current odds."
+    : "Verified at capture; archived research, not a current recommendation.";
+  const hasPrices = research.games.some(game => (game.gamePricedResearch?.length ?? 0) > 0
+    || game.playerMarkets.some(player => player.markets.some(market => (market.pricedResearch?.length ?? 0) > 0)));
+  return <div className="space-y-4">
+    <p className="text-xs text-zinc-400">Captured {research.capturedAt}. Estimates are unvalidated; archived odds are not current picks.</p>
+    {!hasPrices && <p className="text-xs text-zinc-400">No individual priced research was saved in this snapshot.</p>}
+    {research.games.map(game => {
+      const players = game.playerMarkets.filter(player => player.markets.some(market => market.pricedResearch?.length));
+      const gamePrices = game.gamePricedResearch ?? [];
+      if (!players.length && !gamePrices.length) return null;
+      return <details key={game.gameId} className="rounded-xl border border-white/10 p-4">
+        <summary className="cursor-pointer text-sm font-semibold text-zinc-200">{game.matchup} · {gameTime(game.tipoff)}</summary>
+        {game.sources.length > 0 && <p className="mt-2 text-xs text-zinc-400">Sources: {game.sources.map((source, index) => {
+          const href = safeUrl(source.url);
+          return <span key={`${source.sha256}:${index}`}>{index ? " · " : ""}{href
+            ? <a href={href} target="_blank" rel="noopener noreferrer" className="text-emerald-300 underline">{source.provider}</a>
+            : source.provider}</span>;
+        })}</p>}
+        {gamePrices.map(price => <div key={`${price.receiptHash}:${price.marketId}:${price.selection}:${price.team}:${price.line}:${price.sportsbookKey}`}
+          className="mt-3 border-t border-white/5 pt-3 text-xs text-zinc-300">
+          <p>{price.marketId.replaceAll("_", " ")} · {price.team ? `${price.team} ` : ""}{price.selection}{price.line === null ? "" : ` ${number(price.line)}`} · {price.sportsbook} {price.americanOdds > 0 ? "+" : ""}{price.americanOdds}</p>
+          <p className="mt-1">Projection {number(price.projection)} · Estimated probability {percent(price.winProbability)} · Estimated EV {number(price.expectedValuePercent, "%")}</p>
+          <p className="mt-1 text-amber-200">{freshness(price.expiresAt)} Expires {price.expiresAt}</p>
+        </div>)}
+        {players.map(player => <details key={player.playerId} className="mt-3 border-t border-white/5 pt-3">
+          <summary className="cursor-pointer text-xs font-semibold text-zinc-200">{player.playerName}</summary>
+          {player.markets.flatMap(market => (market.pricedResearch ?? []).map(price =>
+            <div key={`${market.id}:${price.receiptHash}:${price.direction}:${price.line}:${price.sportsbook}`} className="mt-3 text-xs text-zinc-300">
+              <p>{market.label} · {price.direction} {number(price.line)} · {price.sportsbook} {price.americanOdds > 0 ? "+" : ""}{price.americanOdds}</p>
+              <p className="mt-1">Projection {number(market.projection)} · Estimated probability {price.probabilities ? percent(price.probabilities[price.direction]) : "Unavailable"} · Estimated EV {number(price.expectedValuePercent, "%")}</p>
+              <p className="mt-1 text-zinc-400">Minutes {number(market.expectedMinutes)} · Usable sample {market.usableSampleSize}. {market.reasons.join(" · ")}</p>
+              <p className="mt-1 text-amber-200">{freshness(price.expiresAt)} Expires {price.expiresAt}</p>
+            </div>))}
+          <ul className="mt-3 space-y-1 text-xs text-zinc-400">{player.evidence.map(item => <li key={item.id}>
+            {item.detail} ({item.state.toLowerCase()})
+            {item.missingReasons.map((reason, index) => <span key={index} className="text-amber-200"> · Missing: {reason}</span>)}
+            {item.sourceRefs.map((source, index) => {
+              const href = safeUrl(source.url);
+              return <span key={index}> · {href ? <a href={href} target="_blank" rel="noopener noreferrer" className="text-emerald-300 underline">{source.provider}</a> : source.provider}</span>;
+            })}
+          </li>)}</ul>
+        </details>)}
+      </details>;
+    })}
   </div>;
 }
 
-function BarMetric({ label, value }: { label: string; value: number }) {
-  return <div>
-    <div className="mb-1 flex items-center justify-between text-xs"><span className="text-slate-500">{label}</span><span className="font-bold text-white">{value < 0 || !Number.isFinite(value) ? 'Unavailable' : `${value}%`}</span></div>
-    <div className="h-2 overflow-hidden rounded-full bg-white/8"><div className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-teal-300" style={{ width: `${value < 0 || !Number.isFinite(value) ? 0 : Math.min(100, Math.max(0, value))}%` }} /></div>
-  </div>;
+type PricingSnapshotItem = {
+  snapshotJobId: string; status: Status | "SUBMISSION_PENDING"; resultHash: string | null;
+  receipts: { gameId: string; receiptHash: string }[];
+};
+
+function validPricingSnapshots(value: unknown): value is { items: PricingSnapshotItem[]; nextOffset: number | null } {
+  return record(value) && Array.isArray(value.items) && value.items.length <= 128
+    && (value.nextOffset === null || Number.isSafeInteger(value.nextOffset) && Number(value.nextOffset) >= 0)
+    && value.items.every(item => record(item) && typeof item.snapshotJobId === "string" && JOB_ID.test(item.snapshotJobId)
+      && ["QUEUED", "RUNNING", "COMPLETED", "FAILED", "SUBMISSION_PENDING"].includes(String(item.status))
+      && (item.status === "COMPLETED" ? typeof item.resultHash === "string" && JOB_ID.test(item.resultHash) : item.resultHash === null)
+      && Array.isArray(item.receipts) && item.receipts.length > 0 && item.receipts.length <= 15
+      && item.receipts.every((receipt: unknown) => record(receipt) && typeof receipt.gameId === "string"
+        && /^\d{1,20}$/.test(receipt.gameId) && typeof receipt.receiptHash === "string" && JOB_ID.test(receipt.receiptHash)));
 }
 
-function TabbedPlayResearch({
-  results,
-  selectedIndex,
-  onSelect,
-  onCompare,
-  onAsk,
-  finderDate,
-  showSelector = true,
-}: {
-  results: UiAiResult[];
-  selectedIndex: number;
-  onSelect: (index: number) => void;
-  onCompare: (id: string) => void;
-  onAsk: (query: string) => void;
-  finderDate: string;
-  showSelector?: boolean;
-}) {
-  const [activeResearchTab, setActiveResearchTab] = useState<'overview' | 'research' | 'matchup' | 'trends' | 'role' | 'market' | 'risk' | 'how'>('overview');
-  const selected = results[Math.min(selectedIndex, Math.max(0, results.length - 1))];
-  if (!selected) return null;
-  const { prop, eliteResearch: a, deepResearch: d } = selected;
-  const source = selected.sourceRecord;
-  const isNFL = prop.sport.toUpperCase() === 'NFL';
-  const roleContext = source?.roleContext as { requirement?: string; status?: string; confidence?: string; workloadTrend?: string; evidence?: string[]; unavailableEvidence?: string[] } | undefined;
-  const opponentContext = source?.opponentContext as { status?: string; evidence?: string[]; unavailableMetrics?: string[] } | undefined;
-  const injuryContext = source?.injuryContext as { player?: { availabilityDesignation?: string; sourceStatus?: string; status?: string | null; updatedAt?: string | null }; teammateAbsences?: Array<{ player: string; position?: string | null; availabilityDesignation?: string }>; opponentAbsences?: Array<{ player: string; position?: string | null; availabilityDesignation?: string }>; missingFields?: string[] } | undefined;
-  const participation = (source?.injuryContext as NFLInjuryContext | undefined)?.participation;
-  const weatherContext = source?.weatherContext as { venue?: { name?: string } | null; environment?: string; conditions?: string | null; temperature?: { value?: number; unit?: string } | null; wind?: { speed?: number; unit?: string } | null; gusts?: { speed?: number; unit?: string } | null; precipitation?: { amount?: number; unit?: string } | null; sourceStatus?: string; missingFields?: string[] } | undefined;
-  const signalPct = a?.signalsAvailable ? Math.round((a.signalAgreement / a.signalsAvailable) * 100) : null;
-  const edge = a?.priceEdgePercent ?? selected.deepResearch?.priceEdgePercent ?? null;
-  const side = prop.researchSide.toUpperCase();
-  const propDiveHref = getResearchHref({ playerId: prop.playerId, opportunityId: prop.id, sport: prop.sport.toLowerCase() === 'nfl' ? 'nfl' : 'mlb', date: finderDate });
-  const opposingStarter = prop.homeAway === 'Home' ? prop.startingPitchers?.away : prop.startingPitchers?.home;
-  const projectionGap = a?.rawEdge ?? null;
-  const lineValue = Number.parseFloat(prop.line);
-  const projectionValue = prop.projectedValue;
-  const chartMax = Math.max(Number.isFinite(lineValue) ? lineValue : 0, projectionValue || 0, 1);
-  const lineLeft = Math.min(96, Math.max(4, ((Number.isFinite(lineValue) ? lineValue : 0) / chartMax) * 92));
-  const projectionLeft = Math.min(96, Math.max(4, ((projectionValue || 0) / chartMax) * 92));
-  const tabItems = [
-    { key: 'overview' as const, label: 'Overview', status: a?.eliteQualified ? 'STRONG' as ResearchSectionStatus : 'NEUTRAL' as ResearchSectionStatus },
-    { key: 'research' as const, label: 'Research', status: sectionStatus(selected, 'projection') },
-    { key: 'trends' as const, label: 'Trends', status: sectionStatus(selected, 'recent') },
-    { key: 'matchup' as const, label: 'Matchup', status: sectionStatus(selected, 'matchup') },
-    { key: 'market' as const, label: 'Market', status: sectionStatus(selected, 'market') },
-    { key: 'role' as const, label: 'Role', status: sectionStatus(selected, 'role') },
-    { key: 'risk' as const, label: 'Risk', status: sectionStatus(selected, 'risk') },
-    { key: 'how' as const, label: 'How It Loses', status: sectionStatus(selected, 'how') },
-  ];
-
-  const unavailable = <span className="text-slate-500">Unavailable</span>;
-  const riskDetails = d?.howItLoses?.length ? d.howItLoses : selected.riskNotes;
-  const risks = isNFL ? riskDetails : riskDetails.slice(0, 4);
-
-  return (
-    <div className="overflow-hidden rounded-[1.35rem] border border-emerald-400/20 bg-[#07110d] shadow-[0_18px_80px_rgba(0,0,0,0.35)]">
-      {showSelector && <div className="border-b border-white/8 bg-black/20 px-4 py-4">
-        <div className="flex items-center justify-between gap-3">
-          <p className="text-xs font-bold uppercase tracking-[0.18em] text-emerald-300">{results.length} recommendation{results.length === 1 ? '' : 's'}</p>
-          <p className="text-xs text-slate-500">No reload · no new research</p>
-        </div>
-        <div className="scrollbar-hidden mt-3 flex gap-2 overflow-x-auto pb-1">
-          {results.filter((result, index) => result.prop.sport === 'NBA' || index < 15).map((result, index) => (
-            <button key={result.prop.id} onClick={() => onSelect(index)} className={`flex shrink-0 items-center gap-2 rounded-2xl px-3 py-2 text-left transition ${index === selectedIndex ? 'bg-emerald-400/15 ring-1 ring-emerald-400/50' : 'bg-white/[0.03] hover:bg-white/[0.06]'}`}>
-              <PlayerHeadshot sport={result.prop.sport} playerId={result.prop.playerId} playerName={result.prop.player} teamId={result.prop.teamId} teamName={result.prop.team} size={30} />
-              <div className="min-w-0">
-                <p className={`text-[10px] font-bold ${index === selectedIndex ? 'text-emerald-300' : 'text-slate-500'}`}>#{index + 1}</p>
-                <p className={`max-w-28 truncate text-xs font-semibold ${index === selectedIndex ? 'text-white' : 'text-slate-300'}`}>{result.prop.player}</p>
-                <p className="max-w-28 truncate text-[10px] text-slate-500">{result.prop.researchSide} {result.prop.line} {result.prop.propType}</p>
-              </div>
-            </button>
-          ))}
-        </div>
-      </div>}
-
-      <div className="grid gap-6 p-5 lg:grid-cols-[300px_1fr] lg:p-6">
-        <div className="relative overflow-hidden rounded-3xl bg-gradient-to-b from-white/[0.06] to-transparent">
-          <div className="relative flex justify-center pt-2">
-            <PlayerHeadshot sport={prop.sport} playerId={prop.playerId} playerName={prop.player} teamId={prop.teamId} teamName={prop.team} size={220} hero className="h-56 w-56 shadow-[0_20px_60px_rgba(0,0,0,0.45)]" />
-            {a?.eliteQualified && <span className="absolute right-2 top-2 rounded-full bg-emerald-400 px-2.5 py-1 text-[10px] font-black uppercase tracking-wide text-slate-950">Elite Pick</span>}
-          </div>
-          <div className="px-5 pb-5 pt-4 text-center">
-            <p className="text-[11px] font-bold uppercase tracking-[0.22em] text-emerald-300">#{selectedIndex + 1}</p>
-            <h2 className="mt-1 text-2xl font-black uppercase tracking-wide text-white">{prop.player}</h2>
-            <div className="mt-1 flex items-center justify-center gap-1.5 text-sm text-slate-400"><TeamLogo teamId={prop.teamId} teamName={prop.team} size={14} />{prop.team}{prop.opponent ? ` vs ${prop.opponent}` : ''}</div>
-            <div className="mx-auto mt-5 max-w-[220px] border-t border-white/8 pt-4">
-              <p className="text-xs font-bold uppercase tracking-[0.2em] text-slate-500">{prop.propType}</p>
-              <p className="mt-1 text-3xl font-black text-white">{side} {prop.line}</p>
-              <p className="mt-2 text-sm text-slate-400">{prop.sportsbookName ?? 'Best book'} <span className="font-bold text-emerald-300">{odds(prop.researchSide === 'Under' ? prop.underOdds : prop.overOdds)}</span></p>
-            </div>
-          </div>
-        </div>
-
-        <div className="min-w-0 space-y-5">
-          <div className="flex flex-wrap items-end gap-8">
-            <div>
-              <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-slate-500">True Probability</p>
-              <p className="mt-1 text-6xl font-black leading-none text-emerald-300">{pct(a?.trueProbability)}</p>
-            </div>
-            <div className="flex gap-6 pb-1">
-              <div><p className="text-[10px] uppercase tracking-[0.18em] text-slate-500">Edge</p><p className={`mt-0.5 text-xl font-bold ${(edge ?? 0) > 0 ? 'text-emerald-300' : 'text-slate-400'}`}>{pct(edge)}</p></div>
-              <div><p className="text-[10px] uppercase tracking-[0.18em] text-slate-500">DeepSide Projection</p><p className="mt-0.5 text-xl font-bold text-white">{num(projectionValue, 2)}</p></div>
-              <div><p className="text-[10px] uppercase tracking-[0.18em] text-slate-500">EV</p><p className={`mt-0.5 text-xl font-bold ${(a?.evPercent ?? 0) > 0 ? 'text-emerald-300' : 'text-slate-400'}`}>{pct(a?.evPercent)}</p></div>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-4 divide-x divide-white/8 border-y border-white/8 py-3 text-center">
-            <div><p className="text-[9px] uppercase tracking-[0.16em] text-slate-500">Research</p><p className="mt-1 text-lg font-black text-white">{a?.researchScore ?? selected.matchScore}</p></div>
-            <div><p className="text-[9px] uppercase tracking-[0.16em] text-slate-500">Signals</p><p className="mt-1 text-lg font-black text-emerald-300">{signalPct == null ? '—' : `${signalPct}%`}</p></div>
-            <div><p className="text-[9px] uppercase tracking-[0.16em] text-slate-500">Data</p><p className="mt-1 text-lg font-black text-white">{a?.dataQuality ?? '—'}</p></div>
-            <div><p className="text-[9px] uppercase tracking-[0.16em] text-slate-500">Trap</p><p className={`mt-1 text-lg font-black ${(a?.trapRisk ?? 0) <= 25 ? 'text-emerald-300' : 'text-amber-300'}`}>{a?.trapRisk ?? '—'}</p></div>
-          </div>
-
-          <div>
-            <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-emerald-300">Why DeepSide Found It</p>
-            <div className="mt-3"><SignalRows result={selected} onJump={setActiveResearchTab} /></div>
-          </div>
-
-          <div className="rounded-2xl border border-white/8 bg-black/20 p-2">
-            <div className="flex gap-1 overflow-x-auto pb-1">
-              {tabItems.map((tab) => (
-                <button key={tab.key} onClick={() => setActiveResearchTab(tab.key)} className={`shrink-0 rounded-xl px-3 py-2 text-left text-xs transition ${activeResearchTab === tab.key ? 'bg-emerald-400 text-slate-950' : 'bg-white/5 text-slate-300 hover:bg-white/8'}`}>
-                  <span className="block font-bold">{tab.label}</span>
-                  <span className={`mt-1 inline-block rounded-full border px-1.5 py-0.5 text-[8px] ${activeResearchTab === tab.key ? 'border-slate-950/20 text-slate-950' : SECTION_STATUS_STYLES[tab.status]}`}>{tab.status}</span>
-                </button>
-              ))}
-            </div>
-
-            <div className="mt-2 rounded-2xl border border-white/8 bg-[#061019] p-4">
-              {activeResearchTab === 'overview' && (
-                <div className="space-y-5">
-                  {source?.pickTier && <div className="rounded-xl border border-white/8 bg-white/[0.025] p-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className={`text-xs font-black uppercase ${PICK_TIER_STYLES[source.pickTier].label}`}>{source.pickTier} · {source.tierScore ?? a?.researchScore ?? '—'}/100</p>
-                      <p className="text-xs text-slate-400">Tier is fixed; query intent changes ranking only.</p>
-                    </div>
-                    <p className="mt-2 text-sm text-slate-300">{source.tierReason ?? 'Tier reason unavailable.'}</p>
-                    {source.pickTier === 'NUKE' && <div className="mt-3 grid gap-1 sm:grid-cols-2">{(source.tierRequirementsPassed ?? []).map((requirement) => <p key={requirement} className="text-xs text-amber-200">✓ {requirement}</p>)}</div>}
-                    {source.tierRequirementsFailed?.length ? <div className="mt-3 space-y-1">{source.tierRequirementsFailed.map((requirement) => <p key={requirement} className="text-xs text-slate-400">Not met: {requirement}</p>)}</div> : null}
-                  </div>}
-                  <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-slate-500">Why is this interesting?</p>
-                  <div className="grid gap-4 md:grid-cols-2">
-                    <div>
-                      <p className="text-[10px] uppercase tracking-[0.16em] text-slate-500">Projection vs Line</p>
-                      <p className="mt-1 text-sm leading-6 text-slate-300">DeepSide projects <strong className="text-white">{num(projectionValue, 2)}</strong> against a line of <strong className="text-white">{side} {prop.line}</strong>{projectionGap != null ? `, a signed edge of ${num(projectionGap, 2)}` : ''}.</p>
-                    </div>
-                    <div>
-                      <p className="text-[10px] uppercase tracking-[0.16em] text-slate-500">Recent Form vs Baseline</p>
-                      <p className="mt-1 text-sm leading-6 text-slate-300">L10 is <strong className="text-white">{prop.hitRates.last10 < 0 ? 'Unavailable' : `${prop.hitRates.last10}%`}</strong> versus a season rate of <strong className="text-white">{prop.hitRates.season < 0 ? 'Unavailable' : `${prop.hitRates.season}%`}</strong>.</p>
-                    </div>
-                    <div>
-                      <p className="text-[10px] uppercase tracking-[0.16em] text-slate-500">Top Matchup Signal</p>
-                      <p className="mt-1 text-sm leading-6 text-slate-300">{selected.matchReasons.find((r) => /matchup|opponent/i.test(r)) ?? selected.matchReasons[0] ?? 'Unavailable'}</p>
-                    </div>
-                    <div>
-                      <p className="text-[10px] uppercase tracking-[0.16em] text-slate-500">Top Risk</p>
-                      <p className="mt-1 text-sm leading-6 text-slate-300">{risks[0] ?? 'Unavailable'}</p>
-                    </div>
-                  </div>
-                  {isNFL && source?.nflResearchProfile && <NFLResearchProfileDetails profile={source.nflResearchProfile} />}
-                </div>
-              )}
-
-              {activeResearchTab === 'research' && (
-                <div className="space-y-4">
-                  {isNFL && source?.nflResearchProfile && <NFLResearchProfileDetails profile={source.nflResearchProfile} />}
-                  <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-                    <MetricTile label="Sportsbook Line" value={`${side} ${prop.line}`} />
-                    <MetricTile label="DeepSide Projection" value={num(projectionValue, 2)} tone="good" />
-                    <MetricTile label="Projection Difference" value={num(projectionGap, 2)} />
-                    <MetricTile label="Projection Reliability" value={String((a as unknown as { projectionReliability?: string })?.projectionReliability ?? 'Unavailable')} tone="muted" />
-                    <MetricTile label="Model Probability" value={pct(a?.modelProbability)} />
-                    <MetricTile label="Historical Hit Rate" value={pct(a?.historicalHitRatePercent)} />
-                    <MetricTile label="True Probability" value={pct(a?.trueProbability)} tone="good" />
-                    <MetricTile label="Break-Even / EV" value={`${pct(a?.breakEvenProbability)} / ${pct(a?.evPercent)}`} />
-                  </div>
-                  <div className="rounded-2xl border border-white/8 bg-black/20 p-4">
-                    <div className="mb-3 flex items-center justify-between"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-emerald-300">Line vs DeepSide Projection</p><p className="text-xs text-slate-500">Same scale</p></div>
-                    <div className="relative h-16 rounded-xl border border-white/8 bg-white/5">
-                      <div className="absolute left-4 right-4 top-1/2 h-px bg-slate-600" />
-                      <div className="absolute top-4 h-8 w-px bg-amber-300" style={{ left: `${lineLeft}%` }}><span className="absolute -left-8 -top-5 text-[10px] text-amber-200">Line {prop.line}</span></div>
-                      <div className="absolute top-4 h-8 w-px bg-emerald-300" style={{ left: `${projectionLeft}%` }}><span className="absolute -left-10 top-9 text-[10px] text-emerald-200">Projection {num(projectionValue, 2)}</span></div>
-                    </div>
-                  </div>
-                  <div className="rounded-2xl border border-white/8 bg-white/[0.03] p-4"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-emerald-300">Projection Rundown</p><p className="mt-2 text-sm leading-6 text-slate-300">The model view combines the sportsbook threshold, DeepSide projection, distribution probability, historical calibration, and current price. The strongest available support here is {a?.rawEdge != null ? `a ${num(a.rawEdge, 2)} edge in the recommended direction` : 'unavailable projection separation'} with {a?.trueProbability != null ? `${pct(a.trueProbability)} true probability` : 'unavailable true probability'}.</p></div>
-                </div>
-              )}
-
-              {activeResearchTab === 'matchup' && (
-                isNFL ? <div className="space-y-4">
-                  {participation && <NFLParticipationSummary verdict={participation} />}
-                  <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-                    <MetricTile label="Player / Opponent" value={`${prop.player} vs ${prop.opponent || 'Unavailable'}`} />
-                    <MetricTile label="Matchup Status" value={opponentContext?.status ?? 'Unavailable'} tone="muted" />
-                    <MetricTile label="Venue Split" value={`${pct(source?.homeHitRate)} home / ${pct(source?.awayHitRate)} away`} />
-                  </div>
-                  <div className="grid gap-3 md:grid-cols-2">
-                    <div className="rounded-2xl border border-emerald-400/15 bg-emerald-400/5 p-4"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-emerald-300">Available Evidence</p><div className="mt-2 space-y-1 text-sm text-slate-300">{(opponentContext?.evidence?.length ? opponentContext.evidence : [`Scheduled opponent: ${prop.opponent || 'Unavailable'}`]).map((item) => <p key={item}>• {item}</p>)}</div></div>
-                    <div className="rounded-2xl border border-amber-400/15 bg-amber-400/5 p-4"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-amber-300">Missing Matchup Evidence</p><div className="mt-2 space-y-1 text-sm text-slate-300">{(opponentContext?.unavailableMetrics ?? ['defensive matchup', 'injuries', 'weather', 'game script']).map((item) => <p key={item}>• {item}: Unavailable</p>)}</div></div>
-                  </div>
-                  <div className="grid gap-3 md:grid-cols-2">
-                    <div className="rounded-2xl border border-white/8 bg-black/20 p-4"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">Availability</p><div className="mt-2 space-y-1 text-sm text-slate-300"><p>Player: {injuryContext?.player?.availabilityDesignation ?? 'Unknown'} ({injuryContext?.player?.sourceStatus ?? 'Unavailable'})</p><p>Status: {injuryContext?.player?.status ?? 'Unavailable'}</p><p>Updated: {injuryContext?.player?.updatedAt ?? 'Unavailable'}</p>{(injuryContext?.teammateAbsences ?? []).slice(0, 3).map((entry) => <p key={entry.player}>• Teammate: {entry.player} {entry.position ?? ''} ({entry.availabilityDesignation ?? 'Unknown'})</p>)}{(injuryContext?.opponentAbsences ?? []).slice(0, 3).map((entry) => <p key={entry.player}>• Opponent: {entry.player} {entry.position ?? ''} ({entry.availabilityDesignation ?? 'Unknown'})</p>)}</div></div>
-                    <div className="rounded-2xl border border-white/8 bg-black/20 p-4"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">Game Environment</p><div className="mt-2 space-y-1 text-sm text-slate-300"><p>Venue: {weatherContext?.venue?.name ?? 'Unavailable'}</p><p>Environment: {weatherContext?.environment ?? 'Unknown'} ({weatherContext?.sourceStatus ?? 'Unavailable'})</p><p>Conditions: {weatherContext?.conditions ?? 'Unavailable'}</p><p>Temperature / Wind: {weatherContext?.temperature ? `${weatherContext.temperature.value}${weatherContext.temperature.unit ?? ''}` : 'Unavailable'} / {weatherContext?.wind ? `${weatherContext.wind.speed} ${weatherContext.wind.unit ?? ''}` : 'Unavailable'}</p><p>Gusts / Precipitation: {weatherContext?.gusts ? `${weatherContext.gusts.speed} ${weatherContext.gusts.unit ?? ''}` : 'Unavailable'} / {weatherContext?.precipitation ? `${weatherContext.precipitation.amount} ${weatherContext.precipitation.unit ?? ''}` : 'Unavailable'}</p></div></div>
-                  </div>
-                </div> : <div className="space-y-4">
-                  <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-                    <MetricTile label="Player vs Opponent" value={`${prop.player} vs ${prop.opponent || 'Unavailable'}`} />
-                    <MetricTile label="Opposing Starter" value={opposingStarter?.name ?? 'Unavailable'} />
-                    <MetricTile label="Pitcher Handedness" value={opposingStarter?.hand ?? 'Unavailable'} tone="muted" />
-                    <MetricTile label="Batter Handedness" value="Unavailable" tone="muted" />
-                    <MetricTile label="Ballpark" value={prop.stadium?.name ?? 'Unavailable'} />
-                    <MetricTile label="Weather / Wind" value={prop.weather ? `${prop.weather.temperature}, ${prop.weather.windSpeed} ${prop.weather.windDirection}` : 'Unavailable'} tone="muted" />
-                    <MetricTile label="Bullpen Context" value={prop.bullpen ? 'Available' : 'Unavailable'} tone={prop.bullpen ? 'default' : 'muted'} />
-                    <MetricTile label="Lineup Position" value={prop.projectedBattingOrder ? `#${prop.projectedBattingOrder}` : 'Unavailable'} />
-                    <MetricTile label="Expected PA" value={prop.projectedPlateAppearances ? num(prop.projectedPlateAppearances, 1) : 'Unavailable'} />
-                  </div>
-                  <div className="grid gap-3 md:grid-cols-2">
-                    <div className="rounded-2xl border border-emerald-400/15 bg-emerald-400/5 p-4"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-emerald-300">Key Advantages</p><div className="mt-2 space-y-1 text-sm text-slate-300">{selected.matchReasons.slice(0, 3).map((reason) => <p key={reason}>• {reason}</p>)}</div></div>
-                    <div className="rounded-2xl border border-amber-400/15 bg-amber-400/5 p-4"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-amber-300">Matchup Concerns</p><div className="mt-2 space-y-1 text-sm text-slate-300">{['Pitcher recent form', 'Batter handedness splits', 'Expected bullpen exposure'].map((item) => <p key={item}>• {item}: {unavailable}</p>)}</div></div>
-                  </div>
-                  <div className="rounded-2xl border border-white/8 bg-white/[0.03] p-4"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-emerald-300">Matchup Rundown</p><p className="mt-2 text-sm leading-6 text-slate-300">{prop.player} faces {prop.opponent || 'an unavailable opponent'} with {opposingStarter?.name ? `${opposingStarter.name} listed as the opposing starter` : 'opposing starter data unavailable'}. Opportunity support is {prop.projectedPlateAppearances ? `${num(prop.projectedPlateAppearances, 1)} projected plate appearances` : 'unavailable'}, and unsupported matchup sources remain explicitly unavailable rather than inferred.</p></div>
-                </div>
-              )}
-
-              {activeResearchTab === 'trends' && (
-                <div className="space-y-4">
-                  {isNFL && source?.nflHistory && <NFLHistorySummary history={source.nflHistory} />}
-                  <div className="grid gap-4 lg:grid-cols-[1fr_260px]">
-                    <div className="space-y-3 rounded-2xl border border-white/8 bg-black/20 p-4"><BarMetric label="L5 hit rate" value={prop.hitRates.last5} /><BarMetric label="L10 hit rate" value={prop.hitRates.last10} /><BarMetric label="L20 hit rate" value={prop.hitRates.last20} /><BarMetric label="Season hit rate" value={prop.hitRates.season} /></div>
-                    <div className="grid gap-2"><MetricTile label="Recent Trend" value={prop.hitRates.last5 > prop.hitRates.season + 10 ? 'Improving' : prop.hitRates.last5 < prop.hitRates.season - 10 ? 'Declining' : 'Stable'} /><MetricTile label="Long-Term Baseline" value={`${prop.hitRates.season}% season`} /><MetricTile label="Sample / Average" value={isNFL ? `${source?.sampleSize ?? 'Unavailable'} / ${num(source?.average, 2)}` : 'Unavailable'} /><MetricTile label="Median / Std Dev" value={isNFL ? `${num(source?.median, 2)} / ${num(source?.standardDeviation, 2)}` : 'Unavailable'} /><MetricTile label="Outlier Dependence" value={String(source?.outlierDependencePercent ?? 'Unavailable')} tone="muted" /></div>
-                  </div>
-                  <div className="rounded-2xl border border-white/8 bg-white/[0.03] p-4"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-emerald-300">Recent Form Rundown</p><p className="mt-2 text-sm leading-6 text-slate-300">Recent form is {prop.hitRates.last5 > prop.hitRates.season + 10 ? 'running ahead of' : prop.hitRates.last5 < prop.hitRates.season - 10 ? 'below' : 'roughly aligned with'} the season baseline. L5 is {prop.hitRates.last5}% versus a {prop.hitRates.season}% season rate, with L10 at {prop.hitRates.last10}%.</p></div>
-                </div>
-              )}
-
-              {activeResearchTab === 'role' && (
-                isNFL ? <div className="space-y-4"><div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4"><MetricTile label="Role Requirement" value={roleContext?.requirement ?? 'Unavailable'} /><MetricTile label="Role Status" value={roleContext?.status ?? 'Unavailable'} /><MetricTile label="Role Confidence" value={roleContext?.confidence ?? 'Unavailable'} /><MetricTile label="Workload Trend" value={roleContext?.workloadTrend ?? 'Unavailable'} /></div><div className="grid gap-3 md:grid-cols-2"><div className="rounded-2xl border border-emerald-400/15 bg-emerald-400/5 p-4"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-emerald-300">Workload Evidence</p><div className="mt-2 space-y-1 text-sm text-slate-300">{(roleContext?.evidence ?? []).map((item) => <p key={item}>• {item}</p>)}</div></div><div className="rounded-2xl border border-amber-400/15 bg-amber-400/5 p-4"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-amber-300">Unavailable Role Evidence</p><div className="mt-2 space-y-1 text-sm text-slate-300">{(roleContext?.unavailableEvidence ?? []).map((item) => <p key={item}>• {item}</p>)}</div></div></div></div>
-                  : <div className="space-y-4"><div className="grid gap-3 md:grid-cols-3"><MetricTile label="Expected PA / Workload" value={prop.projectedPlateAppearances ? num(prop.projectedPlateAppearances, 1) : 'Unavailable'} /><MetricTile label="Lineup Position" value={prop.projectedBattingOrder ? `#${prop.projectedBattingOrder}` : 'Unavailable'} /><MetricTile label="Starter / Role" value="Unavailable" tone="muted" /><MetricTile label="Pitcher Workload" value={prop.propType.toLowerCase().includes('strikeout') ? num(prop.projectedValue, 2) : 'Unavailable'} tone="muted" /><MetricTile label="Recent PA" value="Unavailable" tone="muted" /><MetricTile label="Injury Status" value="Unavailable" tone="muted" /></div><div className="rounded-2xl border border-white/8 bg-white/[0.03] p-4"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-emerald-300">Opportunity Rundown</p><p className="mt-2 text-sm leading-6 text-slate-300">Opportunity support is based only on connected fields. {prop.projectedPlateAppearances ? `DeepSide expects approximately ${num(prop.projectedPlateAppearances, 1)} plate appearances.` : 'Expected plate appearances are unavailable for this candidate.'} Missing lineup or injury data is not inferred.</p></div></div>
-              )}
-
-              {activeResearchTab === 'market' && (
-                <div className="space-y-4"><div className="grid gap-3 lg:grid-cols-2"><div className="rounded-2xl border border-white/8 bg-black/20 p-4"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">Sportsbook Market Information</p><div className="mt-3 grid gap-2 sm:grid-cols-2"><MetricTile label="Sportsbook" value={prop.sportsbookName ?? 'Unavailable'} /><MetricTile label="Current Line" value={`${side} ${prop.line}`} /><MetricTile label="Current Odds" value={odds(prop.researchSide === 'Under' ? prop.underOdds : prop.overOdds)} /><MetricTile label="Price Freshness" value={a?.priceFreshness ?? 'Unavailable'} /></div></div><div className="rounded-2xl border border-emerald-400/15 bg-emerald-400/5 p-4"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-emerald-300">DeepSide Model Information</p><div className="mt-3 grid gap-2 sm:grid-cols-2"><MetricTile label="True Probability" value={pct(a?.trueProbability)} /><MetricTile label="Break-Even" value={pct(a?.breakEvenProbability)} /><MetricTile label="Probability Edge" value={pct(a?.priceEdgePercent)} /><MetricTile label="EV" value={pct(a?.evPercent)} /></div></div></div><div className="grid gap-3 md:grid-cols-3"><MetricTile label="Cross-Book Threshold" value="Unavailable" tone="muted" /><MetricTile label="Best Alternate Line" value={d?.bestAlternateLine ? `${d.bestAlternateLine.side.toUpperCase()} ${d.bestAlternateLine.line} · ${d.bestAlternateLine.bestBook ?? 'Book unavailable'}` : 'Unavailable'} /><MetricTile label="Market Movement" value="Unavailable" tone="muted" /></div><div className="rounded-2xl border border-white/8 bg-white/[0.03] p-4"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-emerald-300">Market Rundown</p><p className="mt-2 text-sm leading-6 text-slate-300">The price is {a?.priceCurrent ? 'current enough for value evaluation' : 'not current enough for official current-EV claims'}. Value qualification is {a?.valueQualified ? 'present' : 'not present'}, based on DeepSide probability versus break-even, not sportsbook consensus.</p></div></div>
-              )}
-
-              {activeResearchTab === 'risk' && (
-                <div className="space-y-4"><div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4"><MetricTile label="Trap Risk" value={String(a?.trapRisk ?? 'Unavailable')} tone={(a?.trapRisk ?? 99) <= 25 ? 'good' : 'risk'} /><MetricTile label="Data Quality" value={String(a?.dataQuality ?? 'Unavailable')} /><MetricTile label="Projection Reliability" value={String((a as unknown as { projectionReliability?: string })?.projectionReliability ?? 'Unavailable')} tone="muted" /><MetricTile label="Outlier Dependence" value={String((selected as unknown as { outlierDependencePercent?: number | null }).outlierDependencePercent ?? 'Unavailable')} tone="muted" /></div><div className="rounded-2xl border border-rose-400/15 bg-rose-400/5 p-4"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-rose-300">What DeepSide Is Worried About</p><div className="mt-2 space-y-2 text-sm text-slate-300">{risks.map((risk) => <p key={risk}>• {risk}</p>)}</div></div></div>
-              )}
-
-              {activeResearchTab === 'how' && (
-                <div className="space-y-4"><div className="rounded-2xl border border-rose-400/15 bg-rose-400/5 p-4"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-rose-300">Primary Failure Path</p><p className="mt-2 text-sm leading-6 text-slate-300">{risks[0] ?? 'Unavailable'}</p></div><div className="grid gap-3 md:grid-cols-2"><div className="rounded-2xl border border-amber-400/15 bg-amber-400/5 p-4"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-amber-300">Secondary Risks</p><div className="mt-2 space-y-1 text-sm text-slate-300">{risks.slice(1, 4).map((risk) => <p key={risk}>• {risk}</p>)}</div></div><div className="rounded-2xl border border-white/8 bg-white/[0.03] p-4"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-slate-300">What To Watch</p><div className="mt-2 space-y-1 text-sm text-slate-300"><p>• Price freshness: {a?.priceFreshness ?? 'Unavailable'}</p><p>• Projection edge: {projectionGap == null ? 'Unavailable' : num(projectionGap, 2)}</p><p>• Trap risk: {a?.trapRisk ?? 'Unavailable'}</p></div></div></div></div>
-              )}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap gap-2 border-t border-white/8 pt-4">
-            <Link href={propDiveHref} className="rounded-xl border border-emerald-400/30 bg-emerald-400/10 px-4 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-400/15">Open in Prop Dive</Link>
-            <button onClick={() => onCompare(prop.id)} className="rounded-xl border border-white/10 px-4 py-2 text-xs font-bold text-slate-300 hover:text-white">Compare</button>
-            <button onClick={() => onAsk(`Why is ${prop.player} ranked #${selectedIndex + 1}?`)} className="rounded-xl border border-teal-400/30 bg-teal-400/10 px-4 py-2 text-xs font-bold text-teal-300 hover:bg-teal-400/15">Ask DeepSide AI</button>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
+async function readArchiveResponse(response: Response): Promise<unknown> {
+  if (!response.ok) throw new Error(`Saved pricing is unavailable (HTTP ${response.status}).`);
+  try { return await response.json(); }
+  catch (cause) { throw new Error("Saved pricing could not be decoded.", { cause }); }
 }
 
-// ─── page ─────────────────────────────────────────────────────────────────────
+function SavedResearchArchive({ jobId, targetDate }: { jobId: string; targetDate: string }) {
+  const [items, setItems] = useState<PricingSnapshotItem[]>([]);
+  const [nextOffset, setNextOffset] = useState<number | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [snapshot, setSnapshot] = useState<LiveResearch | null>(null);
+  const [now, setNow] = useState<number | null>(null);
+  const [open, setOpen] = useState(false);
+  const request = useRef<AbortController | null>(null);
 
-/** Dev-only marker proving which build the browser actually loaded. Bump when verifying a fix. */
-const AI_BUILD_MARKER = "FIX-2245";
-
-/** Dev-only: /ai?health=1 renders this and nothing else — no storage, no fetch, no child components.
- * If this renders but normal /ai does not, the fault is in the page tree, not the route/server/build. */
-function AiHealthCard() {
-  return (
-    <div className="flex min-h-screen items-center justify-center bg-[#050807]">
-      <div className="rounded-2xl border border-[#39f27f]/40 bg-[#39f27f]/5 px-10 py-8 text-center">
-        <p className="text-2xl font-extrabold text-[#39f27f]">AI ROUTE IS ALIVE</p>
-        <p className="mt-2 text-sm text-slate-400">AI BUILD: {AI_BUILD_MARKER}</p>
-      </div>
-    </div>
-  );
-}
-
-export default function AiFinderPage() {
-  return (
-    <Suspense fallback={null}>
-      <AiFinderPageGate />
-    </Suspense>
-  );
-}
-
-function AiFinderPageGate() {
-  const searchParams = useSearchParams();
-  if (searchParams.get("health") === "1") return <AiHealthCard />;
-  return <AiFinderPageContent />;
-}
-
-function AiFinderPageContent() {
-  const searchParams = useSearchParams();
-  const router = useRouter();
-  const [finderSport, setFinderSport] = useState(() => {
-    const sport = searchParams.get('sport')?.toLowerCase();
-    return sport === 'nfl' ? 'NFL' : sport === 'nba' ? 'NBA' : 'MLB';
-  });
-  const [finderDate, setFinderDate] = useState(() => resolveSlateDate(searchParams.get('date')));
-  const [mode, setMode] = useState<SearchMode>("quick");
-  const [query, setQuery] = useState("");
-  const [isSearching, setIsSearching] = useState(false);
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
-  const [criteria, setCriteria] = useState<AiSearchCriteria | null>(null);
-  const [results, setResults] = useState<UiAiResult[]>([]);
-  const [gameResults, setGameResults] = useState<GameRecommendation[]>([]);
-  const [modeledGames, setModeledGames] = useState<ModeledGameResearch[]>([]);
-  const [nbaPresentation, setNbaPresentation] = useState<NBAClientPresentation | null>(null);
-  const [nbaV2Diagnostics, setNbaV2Diagnostics] = useState<NonNullable<AgentChatResponse['nbaV2Diagnostics']>>([]);
-  const [mlbGameMarkets, setMlbGameMarkets] = useState<MLBGameMarketResearch | null>(null);
-  const [ledgerReceipt, setLedgerReceipt] = useState<string | null>(null);
-  const [ledgerCaptureIssue, setLedgerCaptureIssue] = useState<string | null>(null);
-  const acknowledgedReceipt = useRef<string | null>(null);
-  const [closestMisses, setClosestMisses] = useState<UiAiResult[]>([]);
-  const [selectedPlayIndex, setSelectedPlayIndex] = useState<number | null>(null);
-  const [selectionResultCount, setSelectionResultCount] = useState(results.length);
-  if (selectionResultCount !== results.length) {
-    setSelectionResultCount(results.length);
-    setSelectedPlayIndex(null);
-  }
-  const [totalMatched, setTotalMatched] = useState(0);
-  const [showCount, setShowCount] = useState(15);
-  const [conversation, setConversation] = useState<Array<{ role: "user" | "ai"; text: string }>>([]);
-  const [toolTrace, setToolTrace] = useState<AgentToolTrace[]>([]);
-  const [agentMeta, setAgentMeta] = useState<Record<string, unknown> | null>(null);
-  const [researchSessionId, setResearchSessionId] = useState<string | null>(null);
-  const researchSessionScope = useRef<ResearchScope | null>(null);
-  const lastVerifiedResearch = useRef<ResearchSnapshot | null>(null);
-  const [recoveredResearch, setRecoveredResearch] = useState<ResearchSnapshot | null>(null);
-  const [agentError, setAgentError] = useState<string | null>(null);
-  const [loadDetail, setLoadDetail] = useState<string | null>(null);
-  const [researchScope, setResearchScope] = useState<{ label: string; games: number | null } | null>(null);
-  const [recentSearches, setRecentSearches] = useState<string[]>([]);
-  const [restrictionMessage, setRestrictionMessage] = useState("");
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-
+  useEffect(() => () => request.current?.abort(), []);
   useEffect(() => {
-    if (!ledgerReceipt || finderSport !== 'NFL' || !results.length || acknowledgedReceipt.current === ledgerReceipt) return;
-    const candidateIds = results.map((result) => result.sourceRecord?.candidateId).filter((id): id is string => typeof id === 'string');
-    if (!candidateIds.length) return;
-    acknowledgedReceipt.current = ledgerReceipt;
-    import('../../lib/nfl/predictionLedger/acknowledge').then(({ acknowledgeNFLPresentation }) =>
-      acknowledgeNFLPresentation(ledgerReceipt, candidateIds)).catch(() => {
-        if (acknowledgedReceipt.current === ledgerReceipt) acknowledgedReceipt.current = null;
-        setLedgerCaptureIssue('This displayed NFL recommendation could not be saved to the forward track record.');
-      });
-  }, [finderSport, ledgerReceipt, results]);
+    if (!snapshot || !open) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = () => {
+      setNow(Date.now());
+      timer = setTimeout(refresh, 10_000);
+    };
+    refresh();
+    return () => clearTimeout(timer);
+  }, [snapshot, open]);
 
-  const inputRef = useRef<HTMLTextAreaElement>(null);
-  const comparePanelRef = useRef<HTMLDivElement>(null);
-  const [deepSummary, setDeepSummary] = useState<FinderRunSummary | null>(null);
-  const [deepSummarySport, setDeepSummarySport] = useState<string | null>(null);
-  const [finderStatus, setFinderStatus] = useState<FinderStatus>('IDLE');
-  // Client-side filters/sort over the cached, already-fetched Finder results (no extra provider calls).
-  const [minFinderScore, setMinFinderScore] = useState(0);
-  const [minEv, setMinEv] = useState<number | null>(null);
-  const [minBooks, setMinBooks] = useState(0);
-  const [finderSortBy, setFinderSortBy] = useState<'score' | 'ev' | 'price' | 'time'>('score');
-  const [finderPlayerFilter, setFinderPlayerFilter] = useState('');
-  const [finderTeamFilter, setFinderTeamFilter] = useState('All');
-  const [finderGameFilter, setFinderGameFilter] = useState('All');
-  const [finderMarketFilter, setFinderMarketFilter] = useState('All');
-  const [nbaResearchFilter, setNbaResearchFilter] = useState<NBAResearchFilter>(DEFAULT_NBA_RESEARCH_FILTER);
-  const [finderSideFilter, setFinderSideFilter] = useState<'All' | 'over' | 'under'>('All');
-  const [finderBookFilter, setFinderBookFilter] = useState('All');
-  const [finderAltFilter, setFinderAltFilter] = useState<'All' | 'Standard' | 'Alternate'>('All');
-  const [sessionRestored, setSessionRestored] = useState(false);
-  const sessionClearedRef = useRef(false);
-  // Dev-only: how far page boot got, so a stuck/blank page can be diagnosed without a debugger.
-  // Keep ?sport=/?date= in the URL in sync with the Finder selectors.
-  useEffect(() => {
-    if (!sessionRestored) return;
-    const params = new URLSearchParams(Array.from(searchParams.entries()));
-    const nextSport = finderSport === 'NFL' ? 'nfl' : finderSport === 'NBA' ? 'nba' : 'mlb';
-    if (params.get('sport') === nextSport && params.get('date') === finderDate) return;
-    params.set('sport', nextSport);
-    params.set('date', finderDate);
-    router.replace(`/ai?${params.toString()}`, { scroll: false });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [finderSport, finderDate, sessionRestored]);
-
-  useEffect(() => {
-    let cancelled = false;
-    queueMicrotask(() => {
-      if (cancelled) return;
+  async function loadPage(offset: number) {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true); setError("");
     try {
-      const raw = window.sessionStorage.getItem(AI_FINDER_SESSION_KEY);
-      if (raw) {
-        const saved = JSON.parse(raw) as Partial<PersistedAIFinderSession>;
-        // Unversioned or mismatched-version storage predates the current shape — never partially
-        // trust it (a field that used to mean one thing could now break a different assumption).
-        if (saved.version !== AI_FINDER_SESSION_VERSION) {
-          window.sessionStorage.removeItem(AI_FINDER_SESSION_KEY);
-          setSessionRestored(true);
-          return;
-        }
-        // Each field is restored independently: if one is malformed, the rest still apply and the
-        // page still loads — a single bad field can never take down the whole restore.
-        const restore = (fn: () => void) => { try { fn(); } catch { /* ignore this field, keep going */ } };
-        restore(() => { if (saved.sport === 'MLB' || saved.sport === 'NFL' || saved.sport === 'NBA') setFinderSport(saved.sport); });
-        restore(() => { if (saved.date) setFinderDate(resolveSlateDate(saved.date)); });
-        restore(() => { if (saved.mode) setMode(saved.mode); });
-        restore(() => setQuery(saved.query ?? ''));
-        restore(() => setCriteria(saved.criteria ?? null));
-        const restoredResults = Array.isArray(saved.results) ? saved.results.filter(hasAllowedOfficialPrice) : [];
-        restore(() => setResults(restoredResults));
-        restore(() => setMlbGameMarkets(saved.mlbGameMarkets ?? null));
-        restore(() => setTotalMatched(typeof saved.totalMatched === 'number' ? saved.totalMatched : 0));
-        restore(() => setFinderStatus(restoredResults.length > 0 ? 'RESULTS' : saved.finderStatus ?? 'IDLE'));
-        restore(() => setShowCount(typeof saved.showCount === 'number' ? saved.showCount : 15));
-        restore(() => setConversation(Array.isArray(saved.conversation) ? saved.conversation : []));
-        restore(() => setToolTrace(Array.isArray(saved.toolTrace) ? saved.toolTrace : []));
-        restore(() => setAgentMeta(saved.agentMeta ?? null));
-        restore(() => setResearchSessionId(typeof saved.researchSessionId === 'string' ? saved.researchSessionId : null));
-        restore(() => { researchSessionScope.current = typeof saved.sport === 'string' && typeof saved.date === 'string' ? { sport: saved.sport, date: saved.date } : null; });
-        restore(() => setSelectedIds(new Set(Array.isArray(saved.selectedIds) ? saved.selectedIds : [])));
-        restore(() => setDeepSummary(saved.deepSummary ?? null));
-        restore(() => setDeepSummarySport(saved.deepSummarySport ?? null));
-        restore(() => setMinFinderScore(saved.filters?.minFinderScore ?? 0));
-        restore(() => setMinEv(saved.filters?.minEv ?? null));
-        restore(() => setMinBooks(saved.filters?.minBooks ?? 0));
-        restore(() => setFinderSortBy(saved.filters?.finderSortBy ?? 'score'));
-        restore(() => setFinderPlayerFilter(saved.filters?.finderPlayerFilter ?? ''));
-        restore(() => setFinderTeamFilter(saved.filters?.finderTeamFilter ?? 'All'));
-        restore(() => setFinderGameFilter(saved.filters?.finderGameFilter ?? 'All'));
-        restore(() => setFinderMarketFilter(saved.filters?.finderMarketFilter ?? 'All'));
-        restore(() => setNbaResearchFilter(normalizeNBAResearchFilter(saved.filters?.nbaResearchFilter)));
-        restore(() => setFinderSideFilter(saved.filters?.finderSideFilter ?? 'All'));
-        restore(() => setFinderBookFilter(saved.filters?.finderBookFilter ?? 'All'));
-        restore(() => setFinderAltFilter(saved.filters?.finderAltFilter ?? 'All'));
+      const params = new URLSearchParams({ jobId, pricingSnapshotsOffset: String(offset) });
+      const result = await readArchiveResponse(await fetch(`${ENDPOINT}?${params}`, { cache: "no-store", signal: controller.signal }));
+      if (!record(result) || result.jobId !== jobId || !validPricingSnapshots(result.pricingSnapshots)) {
+        throw new Error("The saved pricing index could not be verified.");
       }
-    } catch {
-      window.sessionStorage.removeItem(AI_FINDER_SESSION_KEY);
+      const page = result.pricingSnapshots;
+      if (page.nextOffset !== null && page.nextOffset <= offset) throw new Error("The saved pricing index could not be verified.");
+      setItems(previous => offset === 0 ? page.items
+        : [...previous, ...page.items.filter(item => !previous.some(old => old.snapshotJobId === item.snapshotJobId))]);
+      setNextOffset(page.nextOffset);
+      setLoaded(true);
+    } catch (cause) {
+      if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "Saved pricing is unavailable.");
     } finally {
-      setSessionRestored(true);
+      if (request.current === controller) request.current = null;
+      if (!controller.signal.aborted) setBusy(false);
     }
-    });
-    return () => { cancelled = true; };
+  }
+
+  async function openSnapshot(item: PricingSnapshotItem) {
+    if (request.current || item.status !== "COMPLETED") return;
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true); setError("");
+    try {
+      const params = new URLSearchParams({ jobId, pricingSnapshotJobId: item.snapshotJobId });
+      const response = await readArchiveResponse(await fetch(`${ENDPOINT}?${params}`, { cache: "no-store", signal: controller.signal }));
+      if (!record(response) || response.jobId !== jobId || !record(response.pricingSnapshot)) {
+        throw new Error("The saved pricing snapshot could not be verified.");
+      }
+      const result = response.pricingSnapshot;
+      if (result.snapshotJobId !== item.snapshotJobId || result.resultHash !== item.resultHash
+        || result.ranking !== "DISABLED" || JSON.stringify(result.receipts) !== JSON.stringify(item.receipts)) {
+        throw new Error("The saved pricing snapshot could not be verified.");
+      }
+      const saved = { jobId: item.snapshotJobId, mode: "LIVE_RESEARCH", status: "COMPLETED", phase: "SAVED",
+        revision: 0, targetDate, liveResearch: result.liveResearch };
+      if (!validJob(saved, true) || !saved.liveResearch || result.capturedAt !== saved.liveResearch.capturedAt
+        || saved.liveResearch.targetDate !== targetDate) {
+        throw new Error("The saved pricing snapshot could not be verified.");
+      }
+      setSnapshot(saved.liveResearch);
+    } catch (cause) {
+      if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "Saved pricing is unavailable.");
+    } finally {
+      if (request.current === controller) request.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+
+  return <details className="mt-5" onToggle={event => {
+    if (event.target !== event.currentTarget) return;
+    const expanded = event.currentTarget.open;
+    setOpen(expanded);
+    if (expanded) void loadPage(0);
+  }}>
+    <summary className="cursor-pointer text-sm font-semibold text-zinc-300">Saved priced research</summary>
+    <p className="mt-2 text-xs text-zinc-400">Historical snapshots retain their original capture time. Expired odds are not eligible for current rankings.</p>
+    {error && <p role="alert" className="mt-2 text-xs text-amber-200">{error} <button type="button" className="underline" onClick={() => void loadPage(0)}>Retry index</button></p>}
+    {busy && <p role="status" className="mt-2 text-xs text-zinc-400">Loading saved pricing…</p>}
+    {loaded && !items.length && <p className="mt-2 text-xs text-zinc-400">No saved pricing snapshots are available.</p>}
+    <ul className="mt-3 space-y-2">{items.map(item => <li key={item.snapshotJobId}>
+      <button type="button" disabled={busy || item.status !== "COMPLETED"} onClick={() => void openSnapshot(item)}
+        className="text-left text-xs text-emerald-300 underline disabled:text-zinc-500">
+        {item.receipts.map(receipt => receipt.gameId).join(", ")} · {item.status.toLowerCase().replaceAll("_", " ")} · {item.snapshotJobId.slice(0, 12)}
+      </button>
+    </li>)}</ul>
+    {nextOffset !== null && <button type="button" disabled={busy} onClick={() => void loadPage(nextOffset)}
+      className="mt-3 text-xs text-emerald-300 underline disabled:text-zinc-500">Load older snapshots</button>}
+    {loaded && <button type="button" disabled={busy} onClick={() => void loadPage(0)}
+      className="ml-3 mt-3 text-xs text-emerald-300 underline disabled:text-zinc-500">Refresh snapshots</button>}
+    {snapshot && now !== null && <div className="mt-4"><ArchivedResearchPrices research={snapshot} now={now} /></div>}
+  </details>;
+}
+
+function LiveResearchResults({ research }: { research: LiveResearch }) {
+  const [view, setView] = useState<LiveViewKey>("BEST");
+  const [showAll, setShowAll] = useState(false);
+  const [now, setNow] = useState<number | null>(null);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = () => {
+      const current = Date.now();
+      setNow(current);
+      let next = current + 10_000;
+      for (const game of research.games) {
+        const prices = [...(game.gamePricedResearch ?? []), ...game.playerMarkets.flatMap(player =>
+          player.markets.flatMap(market => market.pricedResearch ?? []))];
+        for (const price of prices) {
+          const expires = Date.parse(price.expiresAt);
+          if (expires > current && expires < next) next = expires;
+        }
+      }
+      timer = setTimeout(refresh, next - current);
+    };
+    refresh();
+    return () => clearTimeout(timer);
+  }, [research]);
+  const unavailable = research.status === "SOURCE_UNAVAILABLE" || research.status === "NO_ELIGIBLE_GAMES";
+  const dateParts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(new Date());
+  const date = Object.fromEntries(dateParts.map(part => [part.type, part.value]));
+  const historical = research.targetDate < `${date.year}-${date.month}-${date.day}`;
+  const ranked = now === null ? [] : rankDeepside2Research(research.games, view, now, showAll ? null : 26);
+  const displayed = showAll ? ranked : ranked.slice(0, 25);
+  const hasPrices = research.games.some(game => (game.gamePricedResearch?.length ?? 0) > 0 || game.playerMarkets.some(player =>
+    player.markets.some(market => (market.pricedResearch?.length ?? 0) > 0)));
+  return (
+    <section className="mt-10" aria-label="Live NBA research results">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div><p className="text-xs font-bold uppercase tracking-[0.16em] text-emerald-400">{historical ? "Historical source research" : "Live source research"}</p><h2 className="mt-2 text-2xl font-semibold text-white">NBA research results</h2></div>
+        <p className="text-xs text-zinc-500">Target: {research.targetDate} · Captured: {research.capturedAt} · {research.sourceCaptureCount} source captures</p>
+      </div>
+      <div role="note" className="mt-4 rounded-2xl border border-amber-400/25 bg-amber-400/[0.06] p-4 text-sm leading-relaxed text-amber-100">
+        <strong>{historical ? "Historical, unvalidated research" : "Unvalidated research"} — not recommendations.</strong> {historical ? `Games from ${research.targetDate} may have started or finished. ` : ""}Probability and EV are model estimates; no tier is qualified. Prices are checked against retained purchase receipts and the acquisition ledger and expire automatically. This search does not purchase odds. Source evidence does not establish future availability.
+      </div>
+      <div className="mt-5 flex flex-wrap gap-2" role="group" aria-label="Research ranking categories">
+        {LIVE_TABS.map(([key, label]) => <button key={key} type="button" onClick={() => { setView(key); setShowAll(false); }} aria-pressed={view === key}
+          className={`rounded-xl border px-4 py-2.5 text-xs font-bold uppercase ${view === key ? "border-sky-400 bg-sky-600 text-white" : "border-white/15 bg-[#101318] text-zinc-300 hover:text-white"}`}>{label}</button>)}
+      </div>
+      <p className="mt-3 text-xs text-zinc-500">BEST balances estimated probability and EV with sample size and source-backed evidence count. Rankings are unvalidated; expired prices are excluded. Availability and matchup coverage may be incomplete.</p>
+      {now !== null && ranked.length === 0 && <p className="mt-4 text-sm text-zinc-400">
+        {hasPrices || research.expiredPriceCount ? "No current verified prices match this view; expired prices are not shown."
+          : "No current verified sportsbook prices were available for this search."}
+      </p>}
+      {displayed.length > 0 && <div className="mt-5 space-y-3">{displayed.map((item, index) => {
+        const fullGame = research.games.find(game => game.gameId === item.game.gameId);
+        const player = item.kind === "PLAYER" ? fullGame?.playerMarkets
+          .find(candidate => candidate.playerId === item.player.playerId) : undefined;
+        const playerSide = player && fullGame?.teams
+          ? fullGame.teams.home.id === player.teamId ? "home" : fullGame.teams.away.id === player.teamId ? "away" : null
+          : null;
+        const playerMatchup = playerSide && fullGame?.teams
+          ? `${fullGame.teams[playerSide].abbreviation} vs ${fullGame.teams[playerSide === "home" ? "away" : "home"].abbreviation}`
+          : `Team ID ${player?.teamId ?? "unavailable"} · ${item.game.matchup}`;
+        const teamAbbreviation = playerSide && fullGame?.teams ? fullGame.teams[playerSide].abbreviation : null;
+        const teams = item.game.matchup.split(" @ ");
+        const side = (value: string) => value === "HOME" ? teams[1] ?? "Home" : value === "AWAY" ? teams[0] ?? "Away" : value;
+        const gameLabel = item.kind === "GAME" ? (() => {
+          const price = item.price;
+          if (price.marketId === "h2h") return `${side(price.selection)} moneyline`;
+          if (price.marketId === "spreads") return `${side(price.selection)} ${price.line !== null && price.line > 0 ? "+" : ""}${number(price.line)} spread`;
+          const team = price.team ? `${side(price.team)} ` : "";
+          return `${team}${price.selection.toLowerCase()} ${number(price.line)} ${price.marketId === "totals" ? "game total" : "team total"}`;
+        })() : null;
+        return <article key={item.id} className="rounded-2xl border border-white/15 bg-[#0f1216] p-3 sm:px-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="flex h-10 min-w-10 items-center justify-center rounded-lg bg-zinc-700 px-2 text-sm font-bold text-white">#{index + 1}</span>
+            {item.kind === "PLAYER" && <PlayerHeadshot sport="NBA" playerId={item.player.playerId} playerName={item.player.playerName} size={56} />}
+            {teamAbbreviation && <NBATeamLogo key={teamAbbreviation} abbreviation={teamAbbreviation} />}
+            <div className="min-w-0 flex-1">
+              <h3 className="text-lg font-bold leading-tight text-white">{item.kind === "PLAYER" ? item.player.playerName : item.game.matchup}</h3>
+              <p className="mt-0.5 text-xs text-zinc-400">{item.kind === "PLAYER" ? playerMatchup : item.game.matchup} · {gameTime(item.game.tipoff)}</p>
+              <p className="mt-0.5 text-base font-semibold leading-tight text-zinc-200">{item.kind === "PLAYER"
+                ? `${item.market.label} — ${item.price.direction} ${number(item.price.line)}` : gameLabel}</p>
+            </div>
+            <div className="text-xs font-semibold text-amber-200">Unvalidated · {fullGame?.status.toLowerCase() ?? "unknown"} research
+              {item.lowThreshold && <p className="mt-1 text-emerald-400">LOW THRESHOLD</p>}
+            </div>
+            <div className="mt-3 grid w-full grid-cols-2 gap-3 border-t border-white/10 pt-3 text-xs sm:grid-cols-4 lg:mt-0 lg:w-auto lg:border-l lg:border-t-0 lg:pl-4 lg:pt-0">
+              <p className="text-zinc-400">Projection{item.kind === "GAME" && (item.price.marketId === "h2h" || item.price.marketId === "spreads") ? " (selected margin)" : ""}<strong className="mt-1 block text-base text-white">{number(item.kind === "PLAYER" ? item.market.projection : item.price.projection)}{item.kind === "GAME" ? ` ± ${number(item.price.uncertainty)}` : ""}</strong></p>
+              <p className="text-zinc-400">Est. probability<strong className="mt-1 block text-base text-white">{percent(item.probability)}</strong></p>
+              <p className="text-zinc-400">Est. EV<strong className="mt-1 block text-base text-white">{number(item.price.expectedValuePercent, "%")}</strong></p>
+              <p className="font-semibold text-zinc-300">Verified odds · {item.price.sportsbook}<strong className="mt-1 block text-base text-white">{item.price.americanOdds > 0 ? "+" : ""}{item.price.americanOdds}</strong></p>
+            </div>
+          </div>
+          <details className="mt-3 border-t border-white/5 pt-2"><summary className="cursor-pointer text-xs font-semibold text-emerald-300">Research and sources</summary>
+            <p className="mt-3 text-xs text-zinc-400">Price expires: {item.price.expiresAt}. Only supplied evidence is shown; missing research is not inferred.</p>
+            {item.kind === "PLAYER" && <p className="mt-3 text-xs text-zinc-400">Minutes: {number(player?.markets.find(market => market.id === item.market.id)?.expectedMinutes ?? null)} · Uncertainty: {number(player?.markets.find(market => market.id === item.market.id)?.uncertainty ?? null)} · Usable sample: {item.market.usableSampleSize}. Availability is not established by this research.</p>}
+            <ul className="mt-3 space-y-2 text-xs text-zinc-300">
+              {item.kind === "PLAYER" ? item.market.reasons.map((reason, i) => <li key={i}>{reason}</li>)
+                : <><li>Game model revision binding is unverified. Estimated push probability: {percent(item.price.pushProbability)}.</li>
+                  {item.game.gameModel?.risks.map((risk, i) => <li key={i}>{risk}</li>)}
+                  {item.game.sources?.map((source, i) => {
+                    const href = safeUrl(source.url);
+                    return <li key={i}>{href ? <a href={href} target="_blank" rel="noopener noreferrer" className="text-emerald-300 underline">{source.provider}</a> : source.provider}</li>;
+                  })}</>}
+              {player?.evidence.map(evidence => <li key={evidence.id}>{evidence.detail} ({evidence.state.toLowerCase()})
+                {evidence.value !== null && evidence.value !== undefined ? <span> · {evidence.metric}: {typeof evidence.value === "string" ? evidence.value : JSON.stringify(evidence.value)}</span> : null}
+                {evidence.missingReasons.map((reason, i) => <span key={i} className="text-amber-200"> · Missing: {reason}</span>)}
+                {evidence.sourceRefs.map((source, i) => {
+                  const href = safeUrl(source.url);
+                  return <span key={i}> · {href ? <a href={href} target="_blank" rel="noopener noreferrer" className="text-emerald-300 underline">{source.provider}</a> : source.provider}</span>;
+                })}
+              </li>)}
+            </ul>
+          </details>
+        </article>;
+      })}</div>}
+      {(showAll || ranked.length > 25) && <div className="mt-4 flex flex-wrap items-center gap-3">
+        <button type="button" onClick={() => setShowAll(value => !value)}
+          className="rounded-xl border border-white/10 px-4 py-2 text-sm font-semibold text-emerald-300 hover:text-white">{showAll ? "Show top 25" : "Show all"}</button>
+        {showAll && <span className="text-xs text-zinc-400">Showing {displayed.length} of {ranked.length} ranked results</span>}
+      </div>}
+      {unavailable && <p role="status" className="mt-5 rounded-xl border border-white/10 p-4 text-sm text-zinc-300">{research.scheduleFailureCode ?? "No eligible upcoming games were found for this date."}</p>}
+      <details className="mt-6"><summary className="cursor-pointer text-sm font-semibold text-zinc-300">Raw projections and market coverage</summary>
+      <div className="mt-5 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+        {research.marketCoverage.map(market => <div key={market.id} className="rounded-xl border border-white/10 bg-[#0d120f] p-3">
+          <p className="text-xs font-semibold text-zinc-200">{market.id.replaceAll("_", " ")}</p>
+          <p className="mt-1 text-[11px] text-zinc-500">{market.researchedCandidates} projections · {market.modelValidation.toLowerCase()} · quotes {market.quoteAcquisition.toLowerCase()}</p>
+        </div>)}
+      </div>
+      <div className="mt-6 space-y-3">
+        {research.games.map(game => <LiveGameResearchCard key={game.gameId} game={game} />)}
+        {research.games.length === 0 && <p className="rounded-2xl border border-white/10 p-6 text-sm text-zinc-400">No eligible game research was produced. Review the source limitations below.</p>}
+      </div>
+      </details>
+      {research.limitations.length > 0 && <details className="mt-5 text-xs leading-relaxed text-zinc-400"><summary className="cursor-pointer text-zinc-300">Research limitations</summary><ul className="mt-2 list-disc space-y-1 pl-4">{research.limitations.map((item, index) => <li key={index}>{item}</li>)}</ul></details>}
+    </section>
+  );
+}
+
+export default function AIPage() {
+  const [query, setQuery] = useState("Best NBA plays today");
+  const [jobId, setJobId] = useState<string | null>(null);
+  const [job, setJob] = useState<Job | null>(null);
+  const [view, setView] = useState<ViewKey>("BEST");
+  const [showAllHistorical, setShowAllHistorical] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [authenticating, setAuthenticating] = useState(false);
+  const [authRequired, setAuthRequired] = useState(false);
+  const [error, setError] = useState("");
+  const [pricingRefreshError, setPricingRefreshError] = useState("");
+  const [storageWarning, setStorageWarning] = useState("");
+  const [retry, setRetry] = useState(0);
+  const [restored, setRestored] = useState(false);
+  const [targetDate, setTargetDate] = useState("");
+  const [linkedResults, setLinkedResults] = useState<{ sessionId: string; date: string } | null>(null);
+  const [operatorControlsOpen, setOperatorControlsOpen] = useState(false);
+  const submittingRef = useRef(false);
+  const revisionRef = useRef(-1);
+
+  useEffect(() => {
+    const restoreRetainedResult = () => {
+      const saved: StoredResearch = { version: 1, jobId: DEEPSIDE2_RETAINED_HISTORICAL_RESULT.jobId,
+        query: DEEPSIDE2_RETAINED_HISTORICAL_RESULT.query, targetDate: DEEPSIDE2_RETAINED_HISTORICAL_RESULT.targetDate };
+      setJobId(saved.jobId);
+      setQuery(saved.query);
+      setTargetDate(DEEPSIDE2_RETAINED_HISTORICAL_RESULT.targetDate);
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(saved)); }
+      catch { setStorageWarning("Browser storage is unavailable. Retained results may not restore after you leave."); }
+    };
+    try {
+      const restoredJob = new URLSearchParams(window.location.hash.slice(1)).get("research");
+      if (restoredJob && JOB_ID.test(restoredJob)) {
+        // A recovery link transfers the saved job between private Preview origins.
+        // eslint-disable-next-line react-hooks/set-state-in-effect
+        setJobId(restoredJob);
+        localStorage.setItem(STORAGE_KEY, restoredJob);
+        window.history.replaceState(window.history.state, "", `${window.location.pathname}${window.location.search}`);
+        setRestored(true);
+        return;
+      }
+      let restoredJobFromStorage = false;
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved) {
+        if (JOB_ID.test(saved)) {
+          // Keep job IDs written by the earlier local-only page version readable.
+          setJobId(saved);
+          restoredJobFromStorage = true;
+        } else {
+          let value: unknown;
+          try { value = JSON.parse(saved); }
+          catch { setStorageWarning("Saved research is invalid; showing the retained NBA results instead."); }
+          if (record(value) && value.version === 1 && typeof value.jobId === "string"
+            && JOB_ID.test(value.jobId) && typeof value.query === "string"
+            && Boolean(value.query.trim()) && value.query.length <= 240
+            && (value.targetDate === undefined || typeof value.targetDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.targetDate))) {
+            // Browser storage is only available after hydration; restore the search that produced this job.
+            setJobId(value.jobId);
+            setQuery(value.query);
+            if (typeof value.targetDate === "string") setTargetDate(value.targetDate);
+            restoredJobFromStorage = true;
+          } else if (value !== undefined) {
+            setStorageWarning("Saved research is invalid; showing the retained NBA results instead.");
+          }
+        }
+      }
+      if (!restoredJobFromStorage && !linkedNBAResearch(window.location.search)) restoreRetainedResult();
+    } catch {
+      setStorageWarning("Browser storage is unavailable. Retained results may not restore after you leave.");
+      if (!linkedNBAResearch(window.location.search)) restoreRetainedResult();
+    }
+    setRestored(true);
   }, []);
 
   useEffect(() => {
-    if (!sessionRestored) return;
-    if (sessionClearedRef.current) {
-      window.sessionStorage.removeItem(AI_FINDER_SESSION_KEY);
-      return;
+    const linked = typeof window === "undefined" ? null : linkedNBAResearch(window.location.search);
+    if (linked) {
+      // Published worker sessions are durable; the URL carries only their scoped identifier.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setLinkedResults(linked);
+      setTargetDate(linked.date);
     }
-    const session: PersistedAIFinderSession = {
-      version: AI_FINDER_SESSION_VERSION,
-      sport: finderSport,
-      date: finderDate,
-      mode,
-      query,
-      criteria,
-      results,
-      mlbGameMarkets,
-      totalMatched,
-      finderStatus,
-      showCount,
-      conversation,
-      toolTrace,
-      agentMeta,
-      researchSessionId: researchSessionScope.current && canReuseResearchEvidence(researchSessionScope.current, { sport: finderSport, date: finderDate }) ? researchSessionId : null,
-      selectedIds: [...selectedIds],
-      // Never persist hundreds of raw candidates: only the (naturally small) Elite-qualified subset can
-      // ever be displayed by this grid, so that's all storage needs to survive a reload.
-      deepSummary: deepSummary ? { ...deepSummary, credits: null, results: deepSummary.results.filter((r) => analyzePickCandidate(finderResultToEliteCandidate(r)).eliteQualified).slice(0, 200) } : null,
-      deepSummarySport,
-      filters: {
-        minFinderScore, minEv, minBooks, finderSortBy, finderPlayerFilter, finderTeamFilter,
-        finderGameFilter, finderMarketFilter, finderSideFilter, finderBookFilter, finderAltFilter, nbaResearchFilter,
-      },
-    };
-    try {
-      window.sessionStorage.setItem(AI_FINDER_SESSION_KEY, JSON.stringify(session));
-    } catch {
-      // Session persistence is best-effort and must never block the Finder UI.
-    }
-  }, [agentMeta, conversation, criteria, deepSummary, deepSummarySport, finderAltFilter, finderBookFilter, finderDate, finderGameFilter, finderMarketFilter, finderPlayerFilter, finderSideFilter, finderSortBy, finderSport, finderStatus, finderTeamFilter, minBooks, minEv, minFinderScore, mlbGameMarkets, mode, query, researchSessionId, results, selectedIds, sessionRestored, showCount, toolTrace, totalMatched, nbaResearchFilter]);
+  }, []);
 
   useEffect(() => {
-    if (!isSearching) return;
-    const startedAt = Date.now();
-    const id = window.setInterval(() => setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000)), 1000);
-    return () => window.clearInterval(id);
-  }, [isSearching]);
-
-  // ── search ──────────────────────────────────────────────────────────────────
-  // The OpenAI agent orchestrates the research server-side; the deterministic Elite Filter
-  // still decides qualification, and results render through the existing DeepSide cards.
-  async function runSearch(q: string, appendUser = true) {
-    if (!q.trim()) return;
-    const requestScope = { sport: (detectSport(q) ?? finderSport).toUpperCase(), date: resolveDateFromText(q)?.resolvedDate ?? finderDate };
-    const previousSession = researchSessionScope.current ? { scope: researchSessionScope.current, id: researchSessionId } : null;
-    const requestSessionId = resolveRecoverySessionId(previousSession, requestScope, undefined, false);
-    const recoverFailure = (status: string, scope = requestScope, incomingSession?: string | null) => {
-      setRecoveredResearch(recoverResearchEvidence(lastVerifiedResearch.current, scope, status));
-      const sessionId = resolveRecoverySessionId(previousSession, scope, incomingSession, true);
-      setResearchSessionId(sessionId);
-      researchSessionScope.current = sessionId ? scope : null;
-      setResults([]);
-      setGameResults([]);
-      setModeledGames([]);
-      setNbaPresentation(null);
-      setMlbGameMarkets(null);
-      setClosestMisses([]);
-      setTotalMatched(0);
-      setLedgerReceipt(null);
-      setAgentMeta(null);
-    };
-    setRecoveredResearch(null);
-    setResults([]);
-    setClosestMisses([]);
-    setTotalMatched(0);
-    setNbaPresentation(null);
-    setMlbGameMarkets(null);
-    setAgentMeta(previous => previous?.mlbGameCoverage == null ? previous : { ...previous, mlbGameCoverage: undefined });
-    setGameResults([]);
-    setModeledGames([]);
-    setLedgerReceipt(null);
-    setLedgerCaptureIssue(null);
-    sessionClearedRef.current = false;
-    const trimmed = q.trim();
-    setIsSearching(true);
-    setElapsedSeconds(0);
-    setShowCount(15);
-    setSelectedIds(new Set());
-    void loadResearchScope(trimmed);
-
-    const history: ConversationEntry[] = appendUser ? [...conversation, { role: "user", text: trimmed }] : conversation.filter((entry, index) => !(index === conversation.length - 1 && entry.role === 'ai'));
-    if (appendUser) {
-      setConversation(history);
-      setRecentSearches((prev) => [trimmed, ...prev.filter((s) => s !== trimmed)].slice(0, 5));
-    }
-    setRestrictionMessage("");
-    setAgentError(null);
-    setLoadDetail(null);
-
-    let payload: AgentChatResponse;
-    try {
-      const response = await fetch("/api/ai/chat", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          messages: history.map((entry) => ({ role: entry.role === "ai" ? "assistant" : "user", content: entry.text })),
-          researchSessionId: requestSessionId,
-          context: { sport: finderSport.toLowerCase(), date: finderDate,
-            ...((detectSport(q) ?? finderSport.toLowerCase()) === 'nba' ? { nbaResearchFilter } : {}) },
-        }),
-      });
-      payload = (await response.json()) as AgentChatResponse;
-      if (!response.ok) {
-        const message = typeof payload.error === 'string' && payload.error.trim() ? payload.error : "The research agent is unavailable.";
-        setAgentError(message);
-        setRestrictionMessage(message);
-        setConversation((prev) => [...prev, { role: "ai", text: message }]);
-        setFinderStatus(classifyResearchFailure(typeof payload.code === 'string' ? payload.code : '') ?? 'ERROR');
-        recoverFailure('HTTP_ERROR', requestScope, payload.researchSessionId);
-        setIsSearching(false);
-        return;
+    if (!jobId) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function poll(refreshPricing = false) {
+      try {
+        const response = await fetch(refreshPricing ? ENDPOINT : `${ENDPOINT}?jobId=${encodeURIComponent(jobId!)}`, {
+          cache: "no-store", signal: controller.signal,
+          ...(refreshPricing ? { method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ refreshJobId: jobId }) } : {}),
+        });
+        const next = await readResponse(response);
+        if (next.jobId !== jobId) throw new Error("The research service returned a mismatched response.");
+        if (controller.signal.aborted) return;
+        if (next.revision < revisionRef.current) {
+          timer = setTimeout(poll, 2500);
+          return;
+        }
+        revisionRef.current = next.revision;
+        if (refreshPricing && next.pricingRefresh) {
+          setJob(previous => previous?.jobId === next.jobId && previous.liveResearch
+            ? { ...next, liveResearch: previous.liveResearch } : next);
+        } else {
+          setJob(next);
+        }
+        setAuthRequired(false);
+        setError("");
+        setPricingRefreshError("");
+        if (next.status === "QUEUED" || next.status === "RUNNING") timer = setTimeout(poll, 2500);
+        else if (next.status === "COMPLETED" && next.mode === "LIVE_RESEARCH") {
+          timer = setTimeout(() => void poll(true), 15_000);
+        }
+      } catch (cause) {
+        if (!controller.signal.aborted) {
+          if (cause instanceof ResearchRequestError && cause.code === "JOB_NOT_FOUND"
+            && jobId !== DEEPSIDE2_RETAINED_HISTORICAL_RESULT.jobId
+            && !linkedNBAResearch(window.location.search)) {
+            revisionRef.current = -1;
+            setJob(null);
+            setStorageWarning("The previous saved session is unavailable; showing retained historical NBA results.");
+            const saved: StoredResearch = { version: 1, jobId: DEEPSIDE2_RETAINED_HISTORICAL_RESULT.jobId,
+              query: DEEPSIDE2_RETAINED_HISTORICAL_RESULT.query,
+              targetDate: DEEPSIDE2_RETAINED_HISTORICAL_RESULT.targetDate };
+            setJobId(saved.jobId);
+            setQuery(saved.query);
+            setTargetDate(DEEPSIDE2_RETAINED_HISTORICAL_RESULT.targetDate);
+            try { localStorage.setItem(STORAGE_KEY, JSON.stringify(saved)); }
+            catch { setStorageWarning("The previous session is unavailable; retained results could not be saved in browser storage."); }
+            return;
+          }
+          if (refreshPricing) {
+            setPricingRefreshError("Price refresh is unavailable. Showing the saved research.");
+            timer = setTimeout(() => void poll(true), 30_000);
+            return;
+          }
+          if (cause instanceof ResearchRequestError && cause.code === "OPERATOR_AUTH_REQUIRED") {
+            setAuthRequired(true);
+          }
+          setError(cause instanceof Error ? cause.message : "Unable to retrieve research.");
+        }
       }
-    } catch {
-      const message = "Could not reach the research agent.";
-      setAgentError(message);
-      setConversation((prev) => [...prev, { role: "ai", text: message }]);
-      setFinderStatus("ERROR");
-      recoverFailure('CONNECTION_ERROR');
-      setIsSearching(false);
-      return;
     }
+    void poll();
+    return () => { controller.abort(); if (timer) clearTimeout(timer); };
+  }, [jobId, retry]);
 
-    setToolTrace(payload.toolTrace ?? []);
-    const responseSport = String(payload.meta?.sport ?? finderSport).toLowerCase();
-    if (responseSport === 'nfl' && (payload.results?.length ?? 0) > 0 && !payload.ledgerReceipt) {
-      setLedgerCaptureIssue('This displayed NFL recommendation was not tracked because a signed ledger receipt is unavailable.');
-    }
-    // Follow-up turns that only read stored memory (get_closest_misses etc.) return no meta —
-    // keep showing the last real analysis instead of blanking the panel.
-    if (payload.meta) setAgentMeta(payload.meta);
-
-    const meta = payload.meta ?? {};
-    const sportLabel = String(meta.sport ?? requestScope.sport).toUpperCase();
-    const sport = sportLabel === 'ALL' ? 'ALL' : sportLabel === 'NFL' ? 'NFL' : sportLabel === 'NBA' ? 'NBA' : 'MLB';
-    const requestDate = typeof meta.date === "string" ? meta.date : requestScope.date;
-    const responseScope = { sport, date: requestDate };
-    const trace = payload.toolTrace ?? [];
-    const lastLoad = [...trace].reverse().find((entry) => entry.name === 'get_sportsbook_candidates');
-    const failureStatus = lastLoad && lastLoad.status !== 'SUCCESS' ? lastLoad.status : String(meta.status ?? '');
-    const specificFailure = classifyResearchFailure(failureStatus, meta.researchComplete as boolean | undefined);
-    const recoveryStatus = isRecoverableResearchFailure(failureStatus) ? failureStatus : specificFailure ?? failureStatus;
-    const responseSessionId = resolveRecoverySessionId(previousSession, responseScope, payload.researchSessionId, isRecoverableResearchFailure(recoveryStatus));
-    setResearchSessionId(responseSessionId);
-    researchSessionScope.current = responseSessionId ? responseScope : null;
-    if (requestDate !== finderDate) setFinderDate(requestDate);
-    if (sport !== finderSport) setFinderSport(sport);
-
-    setConversation((prev) => [...prev, { role: "ai", text: payload.reply }]);
-    if (payload.mlbGameMarkets != null) {
-      lastVerifiedResearch.current = null;
-      setMlbGameMarkets(payload.mlbGameMarkets);
-      setResults([]);
-      setGameResults([]);
-      setModeledGames([]);
-      setClosestMisses([]);
-      setTotalMatched(0);
-      setFinderStatus('MLB_GAME_RESEARCH');
-      setIsSearching(false);
-      return;
-    }
-    if (sport === 'NBA' && payload.nbaPresentation?.schemaVersion === 'deepside-nba-pick-presentation/1') {
-      const recommendedIds = new Set(payload.nbaPresentation.recommendedCandidateIds ?? []);
-      lastVerifiedResearch.current = captureResearchEvidence(responseScope, (payload.results ?? []).filter(record => 'candidateId' in record && recommendedIds.has(record.candidateId)));
-      setNbaPresentation(payload.nbaPresentation);
-      setNbaV2Diagnostics(payload.nbaV2Diagnostics ?? []);
-      setResults([]);
-      setGameResults([]);
-      setModeledGames([]);
-      setClosestMisses([]);
-      setTotalMatched(payload.nbaPresentation.recommendedCandidateIds?.length ?? 0);
-      const nbaOutcome = payload.nbaPresentation.picks.length > 0 ? 'RESULTS' : specificFailure ?? 'NO_ELITE_RESULTS';
-      if (nbaOutcome === 'DATA_UNAVAILABLE' || nbaOutcome === 'SLATE_COMPLETE') setLoadDetail(payload.reply);
-      if (nbaOutcome !== 'RESULTS') recoverFailure(recoveryStatus, responseScope);
-      setFinderStatus(nbaOutcome);
-      setIsSearching(false);
-      return;
-    }
-    const responseGames = (payload.results ?? []).filter((record): record is GameRecommendation => 'recommendationType' in record && record.recommendationType === 'GAME');
-    const responseProps = (payload.results ?? []).filter((record): record is AgentResultRecord => !('recommendationType' in record) || record.recommendationType !== 'GAME');
-    setGameResults(responseGames);
-    setModeledGames(payload.modeledGames ?? []);
-
-    if ((payload.results ?? []).length > 0) {
-      const orderedProps = sport === 'MLB' ? withResponseDisplayRanks(responseProps) : responseProps;
-      const qualifiedProps = orderedProps.filter((record) => (record.pickTier != null || record.eliteQualified) && record.odds != null && record.odds >= -900);
-      const structuredResults = (sport === 'MLB' ? qualifiedProps.slice(0, 15) : qualifiedProps).map((record) => recordToUiResult(record, sport));
-      lastVerifiedResearch.current = captureResearchEvidence(responseScope, structuredResults.map(result => result.sourceRecord));
-      setLedgerReceipt(structuredResults.length > 0 ? payload.ledgerReceipt ?? null : null);
-      setTotalMatched(structuredResults.length + responseGames.length);
-      setResults(structuredResults);
-      if (sport !== 'MLB') setShowCount(structuredResults.length);
-      setClosestMisses([]);
-      setFinderStatus(structuredResults.length + responseGames.length > 0 ? 'RESULTS' : 'NO_ELITE_RESULTS');
-      setIsSearching(false);
-      return;
-    }
-
-    setResults([]);
-    setTotalMatched(0);
-    setClosestMisses((payload.closestMisses ?? []).slice(0, 5).map((record) => closestMissToUiResult(record, sport)));
-
-    const ranSearch = trace.some((entry) => SEARCH_TOOLS.has(entry.name));
-    const outcome = sport === 'ALL' ? 'NO_ELITE_RESULTS' as const : specificFailure ?? (lastLoad && lastLoad.status !== 'SUCCESS'
-      ? classifyLoadFailure(lastLoad.status)
-      : ranSearch || meta.researchComplete === true ? 'NO_ELITE_RESULTS' as const
-        : payload.reply.trim().endsWith('?') && trace.length === 0 ? 'CLARIFY' as const : 'ANSWER' as const);
-    if (isRecoverableResearchFailure(recoveryStatus)) recoverFailure(recoveryStatus, responseScope, payload.researchSessionId);
-    else lastVerifiedResearch.current = null;
-    if (outcome === 'DATA_UNAVAILABLE' || outcome === 'CONNECTION_ERROR') {
-      console.warn('[DeepSide AI]', lastLoad?.status, lastLoad?.summary?.error ?? '');
-    }
-    if (outcome === 'DATA_UNAVAILABLE' || outcome === 'SLATE_COMPLETE') setLoadDetail(lastLoad && payload.reply.trim() ? payload.reply.trim() : null);
-    setFinderStatus(outcome);
-    setIsSearching(false);
-  }
-
-  function handleSubmit() {
-    if (query.trim()) runSearch(query);
-  }
-
-  /** Real scope for the loading card: same date/sport resolver as the server, plus the free schedule. */
-  async function loadResearchScope(text: string) {
-    const sport = detectSport(text);
-    const resolved = resolveDateFromText(text);
-    if (!sport || (sport !== 'nfl' && sport !== 'mlb')) {
-      setResearchScope(resolved ? { label: resolved.displayDate, games: null } : null);
-      return;
-    }
-    const date = resolved?.resolvedDate ?? todaySlateDate();
-    const label = `${sport.toUpperCase()} • ${resolved?.displayDate ?? formatDisplayDate(date)}`;
-    setResearchScope({ label, games: null });
+  async function startResearch(mode: "live" | "historical" = "live") {
+    if (!restored || !query.trim() || submittingRef.current || (jobId && (!job || job.status === "QUEUED" || job.status === "RUNNING"))) return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    setError("");
     try {
-      const response = await fetch(`/api/${sport}/schedule?date=${date}`);
-      const payload = response.ok ? await response.json() as { data?: Array<{ completed?: boolean; status?: string }> } : null;
-      const games = (payload?.data ?? []).filter((game) => !game.completed && !/final|completed|postponed|cancell?ed/i.test(game.status ?? '')).length;
-      setResearchScope((current) => current?.label === label ? { label, games } : current);
-    } catch { /* the label alone is still accurate */ }
-  }
-
-  // ── compare ─────────────────────────────────────────────────────────────────
-  function toggleSelect(id: string) {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id); else if (next.size < 4) next.add(id);
-      return next;
-    });
-  }
-  const selectedResults = results.filter((r) => selectedIds.has(r.prop.id));
-
-  function resetSearchSession() {
-    sessionClearedRef.current = true;
-    lastVerifiedResearch.current = null;
-    researchSessionScope.current = null;
-    setRecoveredResearch(null);
-    window.sessionStorage.removeItem(AI_FINDER_SESSION_KEY);
-    if (researchSessionId) {
-      fetch('/api/ai/chat', { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ researchSessionId }) }).catch(() => {});
+      const response = await fetch(mode === "historical" ? "/api/ai/chat" : ENDPOINT, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: query.trim(), ...(mode === "live" && targetDate ? { targetDate } : {}) }),
+      });
+      const next = await readResponse(response, false);
+      setAuthRequired(false);
+      revisionRef.current = -1;
+      try {
+        const saved: StoredResearch = { version: 1, jobId: next.jobId, query: query.trim(),
+          ...(mode === "live" && targetDate ? { targetDate } : {}) };
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
+      }
+      catch { setStorageWarning("Browser storage is unavailable. This research cannot be restored after you leave."); }
+      setJob(null);
+      setView("BEST");
+      setShowAllHistorical(false);
+      setJobId(next.jobId);
+      // Always retrieve the persisted job through GET, including an immediately completed POST.
+      setRetry(value => value + 1);
+    } catch (cause) {
+      if (cause instanceof ResearchRequestError && cause.code === "OPERATOR_AUTH_REQUIRED") {
+        setAuthRequired(true);
+      }
+      const message = cause instanceof Error ? cause.message : "Unable to start research.";
+      setError(cause instanceof ResearchRequestError && ["OPERATOR_AUTH_REQUIRED", "DEEPSIDE2_TARGET_DATE_INVALID"].includes(cause.code)
+        ? message : `${message} The request may have started; check before submitting again.`);
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
-    setFinderSport('MLB');
-    setFinderDate(todaySlateDate());
-    setMode('quick');
-    setQuery('');
-    setCriteria(null);
-    setToolTrace([]);
-    setAgentMeta(null);
-    setResearchSessionId(null);
-    setAgentError(null);
-    setResults([]);
-    setNbaPresentation(null);
-    setMlbGameMarkets(null);
-    setGameResults([]);
-    setModeledGames([]);
-    setTotalMatched(0);
-    setFinderStatus('IDLE');
-    setShowCount(15);
-    setConversation([]);
-    setSelectedIds(new Set());
-    setDeepSummary(null);
-    setDeepSummarySport(null);
-    setFinderPlayerFilter('');
-    setFinderTeamFilter('All');
-    setFinderGameFilter('All');
-    setFinderMarketFilter('All');
-    setNbaResearchFilter(DEFAULT_NBA_RESEARCH_FILTER);
-    setFinderSideFilter('All');
-    setFinderBookFilter('All');
-    setFinderAltFilter('All');
-    setMinFinderScore(0);
-    setMinEv(null);
-    setMinBooks(0);
-    setFinderSortBy('score');
   }
 
-  // ── sidebar footer ───────────────────────────────────────────────────────────
-  const sidebarFooter = recentSearches.length > 0 ? (
-    <div className="mt-4 border-t border-white/5 pt-4">
-      <p className="mb-2 text-xs font-semibold text-white">Recent AI Searches</p>
-      <div className="space-y-1">
-        {recentSearches.map((s) => (
-          <button key={s} onClick={() => { setQuery(s); runSearch(s); }}
-            className="block w-full truncate rounded-lg px-2.5 py-1.5 text-left text-[11px] text-slate-400 transition hover:bg-white/7 hover:text-white">
-            {s}
-          </button>
-        ))}
-      </div>
-    </div>
-  ) : undefined;
-
-  const visibleResults = results.slice(0, showCount);
-  const tierCounts = results.reduce<Partial<Record<PickTier, number>>>((counts, result) => {
-    const tier = result.sourceRecord?.pickTier ?? (result.sourceRecord?.eliteQualified ? 'ELITE' : 'PASS');
-    counts[tier] = (counts[tier] ?? 0) + 1;
-    return counts;
-  }, {});
-
-  const lastUserQuery = [...conversation].reverse().find((entry) => entry.role === 'user')?.text ?? '';
-  const latestAiReply = conversation[conversation.length - 1]?.role === 'ai' ? conversation[conversation.length - 1].text : '';
-  const datePreset = presetForSlateDate(finderDate);
-  const slateLabel = `${finderSport} • ${datePreset === 'today' ? 'Today' : datePreset === 'tomorrow' ? 'Tomorrow' : new Date(`${finderDate}T12:00:00`).toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' })}`;
-  const coverage = typeof agentMeta?.gamesFound === 'number' && typeof agentMeta?.gamesScheduled === 'number' && agentMeta.gamesScheduled > 0
-    ? { researched: agentMeta.gamesFound, expected: agentMeta.gamesScheduled }
-    : null;
-  const nflLedger = finderSport === 'NFL' ? agentMeta?.nflLedger as NFLSlateLedger | undefined : undefined;
-  const hasIncompleteCoverage = agentMeta?.partialCoverage === true || agentMeta?.researchComplete === false || nflLedger?.researchComplete === false;
-  const keyFindings = useMemo(() => {
-    if (results.length === 0) return [];
-    const findings = [`${results.length} play${results.length === 1 ? '' : 's'} passed DeepSide's qualification filter`];
-    const marketCounts = new Map<string, number>();
-    for (const result of results) marketCounts.set(result.prop.propType, (marketCounts.get(result.prop.propType) ?? 0) + 1);
-    const [topMarket, topCount] = [...marketCounts.entries()].sort((a, b) => b[1] - a[1])[0];
-    if (results.length > 1 && topCount > 1) findings.push(`Strongest market: ${topMarket} (${topCount} of ${results.length})`);
-    const top = [...results].sort((a, b) => b.matchScore - a.matchScore)[0];
-    findings.push(`Highest research score: ${top.prop.player} (${top.eliteResearch?.researchScore ?? top.matchScore})`);
-    return findings;
-  }, [results]);
-
-  function focusSearchInput() {
-    inputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    inputRef.current?.focus();
-    inputRef.current?.select();
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    await startResearch();
   }
 
-  function startNewSearch() {
-    resetSearchSession();
-    focusSearchInput();
+  async function signInWithPasskey() {
+    setAuthenticating(true);
+    setError("");
+    try {
+      const { authenticateNBAOperator } = await import("../../lib/nba/operatorPasskeyClient");
+      await authenticateNBAOperator(null);
+      window.dispatchEvent(new Event("deepside-nba-operator-session-change"));
+      setAuthRequired(false);
+      if (jobId) setRetry(value => value + 1);
+      else await startResearch();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Passkey verification failed.");
+    } finally {
+      setAuthenticating(false);
+    }
   }
 
-  function adjustSearch() {
-    setQuery(lastUserQuery);
-    focusSearchInput();
+  function forgetJob() {
+    setJobId(null);
+    setJob(null);
+    setError("");
+    revisionRef.current = -1;
+    try { localStorage.removeItem(STORAGE_KEY); }
+    catch { setStorageWarning("Browser storage is unavailable; the saved research could not be cleared."); }
   }
 
-  function retryLastSearch() {
-    if (lastUserQuery) void runSearch(lastUserQuery, false);
+  const active = Boolean(jobId && (!job || job.status === "QUEUED" || job.status === "RUNNING"));
+  const historicalResults = !error && job?.status === "COMPLETED" ? job.results : undefined;
+  const selected = historicalResults?.views[view];
+  const distinctHistorical = new Map<string, Card>();
+  for (const card of selected?.cards ?? []) {
+    const key = JSON.stringify([card.playerId, card.team, card.opponent, card.market, card.side, card.line]);
+    const previous = distinctHistorical.get(key);
+    if (!previous || card.americanOdds > previous.americanOdds) distinctHistorical.set(key, card);
   }
-
-  const analysisChips = ([
-    ['sport', 'Sport'], ['date', 'Slate'], ['gamesFound', 'Games'],
-    ['propsFound', 'Props'], ['booksFound', 'Books'], ['candidatesFound', 'Candidates'], ['recommendedFound', 'Recommended'],
-  ] as const)
-    .filter(([key]) => agentMeta?.[key] !== undefined && agentMeta?.[key] !== null)
-    .map(([key, label]) => ({ label, value: String(agentMeta?.[key]) }));
-
+  const historicalCards = [...distinctHistorical.values()];
+  const displayedHistorical = showAllHistorical ? historicalCards : historicalCards.slice(0, 25);
+  const liveResearch = !error && job?.status === "COMPLETED" && job.mode === "LIVE_RESEARCH" ? job.liveResearch : undefined;
+  const progressLabel = submitting ? "Starting" : error ? "Status unavailable" : !job ? "Checking"
+    : job.status !== "COMPLETED" ? ({ QUEUED: "Queued", RUNNING: "In progress", FAILED: "Failed" } as const)[job.status]
+      : liveResearch?.status === "SOURCE_UNAVAILABLE" ? "Sources unavailable"
+        : liveResearch?.status === "NO_ELIGIBLE_GAMES" ? "No eligible games"
+          : liveResearch?.status === "PARTIAL" ? "Partial research" : "Complete";
+  const progressMessage = error ? "Status updates paused. Retry to resume."
+    : job?.status === "FAILED" ? "Research failed. The durable job is terminal; no results are available."
+      : liveResearch?.status === "SOURCE_UNAVAILABLE" ? "Research sources could not be collected; no projections were produced."
+        : liveResearch?.status === "NO_ELIGIBLE_GAMES" ? "No eligible upcoming games were found for this date."
+          : job?.status === "COMPLETED" ? (job.mode === "LIVE_RESEARCH"
+            ? "Unvalidated research and its limitations are shown below." : "Saved historical results are ready below.")
+            : "The independent worker is processing this durable research job.";
+  const phaseLabel: Record<string, string> = {
+    PLANNED: "Queued for live source research", INPUTS_VERIFIED: "Source evidence collected",
+    COMPUTED: "Research projections computed", RECONCILED: "Results reconciled",
+  };
   return (
-    <div className="relative isolate flex h-screen overflow-hidden bg-[#02040a] p-0 md:p-3 text-white">
-      <FuturisticBackground />
-      <div className="relative flex h-full w-full overflow-hidden md:rounded-[24px] md:border md:border-white/[0.08] md:shadow-[0_0_50px_rgba(0,0,0,0.85)]">
-        <AppSidebar currentPath="/ai" footer={sidebarFooter} />
+    <div className="min-h-screen bg-[#080b09] text-zinc-100">
+      <div className="mx-auto flex min-h-screen max-w-[1600px] flex-col md:flex-row">
+        <aside className="border-b border-white/10 bg-[#0b100d] px-5 py-5 md:sticky md:top-0 md:h-screen md:w-60 md:shrink-0 md:border-b-0 md:border-r md:px-6 md:py-8">
+          <Link href="/ai" className="inline-flex items-center gap-2 text-lg font-black tracking-tight text-white"><span className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-400 text-sm text-[#07120a]">D</span> DEEPSIDE <span className="text-emerald-400">2</span></Link>
+          <p className="mt-2 text-[10px] font-semibold uppercase tracking-[0.2em] text-zinc-500">NBA research</p>
+          <nav aria-label="Main navigation" className="mt-6 flex gap-2 md:mt-10 md:flex-col">
+            <Link href="/ai" aria-current="page" className="rounded-xl border border-emerald-400/15 bg-emerald-400/10 px-4 py-3 text-sm font-semibold text-emerald-300">✦ <span className="ml-2">DeepSide AI</span></Link>
+            <Link href="/dashboard" className="rounded-xl px-4 py-3 text-sm font-medium text-zinc-400 hover:bg-white/5 hover:text-white">▦ <span className="ml-2">Games</span></Link>
+          </nav>
+          <p className="mt-10 hidden text-xs leading-relaxed text-zinc-600 md:block">Source-linked NBA research, with limitations clearly shown.</p>
+        </aside>
 
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          {/* ── Top nav ── */}
-          <header className={`flex shrink-0 items-center justify-between px-4 py-3 sm:px-6 transition-all ${
-            conversation.length === 0 && !isSearching
-              ? 'bg-transparent border-b border-transparent'
-              : 'border-b border-white/[0.06] bg-[#030612]/80 backdrop-blur-md'
-          }`}>
-            <div className="flex items-center gap-2">
-              {(conversation.length > 0 || isSearching || results.length > 0) ? (
-                <div className="flex items-center gap-2 rounded-xl border border-white/8 bg-white/[0.03] px-3 py-1.5 text-xs text-slate-400">
-                  <svg className="h-3.5 w-3.5 shrink-0 text-cyan-400" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} viewBox="0 0 24 24"><path d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
-                  <span className="font-medium text-slate-300">DeepSide AI</span>
-                </div>
-              ) : null}
-            </div>
+        <main className="min-w-0 flex-1 px-4 py-8 sm:px-8 lg:px-14 lg:py-12">
+          <div className="mx-auto max-w-5xl">
+            <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-[0.18em] text-emerald-400"><span className="h-2 w-2 rounded-full bg-emerald-400" /> NBA · Live research</div>
+            <h1 className="mt-4 text-3xl font-semibold tracking-tight text-white sm:text-5xl">Go deeper into the game<span className="text-emerald-400">.</span></h1>
+            <p className="mt-3 max-w-2xl text-sm leading-relaxed text-zinc-400 sm:text-base">Ask a question to research eligible NBA games today or on an upcoming date and inspect the projections, evidence and limitations.</p>
+            {!historicalResults && !liveResearch && <div role="note" className="mt-7 rounded-2xl border border-amber-400/25 bg-amber-400/[0.06] p-4 text-sm leading-relaxed text-amber-100">
+              <strong>Research only — not betting recommendations.</strong> Outputs are unvalidated. Existing verified prices may be used for research estimates; this search does not purchase odds. Recommendations remain disabled.
+            </div>}
 
-            <div className="ml-auto flex items-center gap-2">
-              {(conversation.length > 0 || isSearching || results.length > 0) && (
-                <>
-                  <div className="hidden sm:flex shrink-0 items-center gap-1 rounded-xl border border-white/8 bg-white/[0.03] p-1 text-xs font-medium">
-                    <button onClick={() => setFinderSport('MLB')} className={`rounded-lg px-2.5 py-1 transition ${finderSport === 'MLB' ? 'bg-cyan-500/20 text-cyan-300 font-semibold' : 'text-slate-400 hover:text-white'}`}>⚾ MLB</button>
-                    <button onClick={() => setFinderSport('NBA')} className={`rounded-lg px-2.5 py-1 transition ${finderSport === 'NBA' ? 'bg-cyan-500/20 text-cyan-300 font-semibold' : 'text-slate-400 hover:text-white'}`}>NBA</button>
-                    <button onClick={() => setFinderSport('NFL')} className={`rounded-lg px-2.5 py-1 transition ${finderSport === 'NFL' ? 'bg-cyan-500/20 text-cyan-300 font-semibold' : 'text-slate-400 hover:text-white'}`}>NFL</button>
-                  </div>
-                  <div className="hidden sm:flex shrink-0 items-center gap-1 rounded-xl border border-white/8 bg-white/[0.03] p-1 text-xs font-medium">
-                    <button onClick={() => setFinderDate(todaySlateDate())} className={`rounded-lg px-2.5 py-1 transition ${presetForSlateDate(finderDate) === 'today' ? 'bg-cyan-500/20 text-cyan-300 font-semibold' : 'text-slate-400 hover:text-white'}`}>Today</button>
-                    <button onClick={() => setFinderDate(tomorrowSlateDate())} className={`rounded-lg px-2.5 py-1 transition ${presetForSlateDate(finderDate) === 'tomorrow' ? 'bg-cyan-500/20 text-cyan-300 font-semibold' : 'text-slate-400 hover:text-white'}`}>Tomorrow</button>
-                  </div>
-                  <button onClick={resetSearchSession} title="Clear the saved DeepSide AI session" className="rounded-xl border border-rose-500/20 bg-rose-500/5 px-2.5 py-1.5 text-xs text-rose-300 hover:bg-rose-500/10">Reset</button>
-                </>
-              )}
+            <details className="mt-5" onToggle={event => setOperatorControlsOpen(event.currentTarget.open)}>
+              <summary className="cursor-pointer text-xs font-semibold text-zinc-400">Private operator authorization</summary>
+              {operatorControlsOpen && <NBAOperatorSession allowEnrollment={false}
+                research={liveResearch ? { date: liveResearch.targetDate, games: liveResearch.games } : undefined} />}
+            </details>
 
-              {/* Notification bell matching reference image */}
-              <button
-                type="button"
-                title="Notifications"
-                className="relative flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] text-slate-300 transition hover:border-cyan-400/50 hover:text-white"
-              >
-                <svg className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24">
-                  <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
-                  <path d="M13.73 21a2 2 0 0 1-3.46 0" />
-                </svg>
-                <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-amber-400 shadow-[0_0_8px_#f59e0b]" />
-              </button>
-            </div>
-          </header>
+            <form onSubmit={submit} className="mt-7 rounded-2xl border border-emerald-400/20 bg-[#101713] p-4 shadow-[0_12px_60px_rgba(0,0,0,0.2)] sm:p-5">
+              <label htmlFor="research-query" className="text-xs font-bold uppercase tracking-[0.16em] text-emerald-300">Ask DeepSide</label>
+              <div className="mt-3 flex flex-col gap-3 sm:flex-row">
+                <input id="research-query" value={query} onChange={event => setQuery(event.target.value)} placeholder="Best NBA plays today" maxLength={240} className="min-w-0 flex-1 rounded-xl border border-white/10 bg-[#090e0b] px-4 py-3 text-sm text-white outline-none placeholder:text-zinc-600 focus:border-emerald-400/60" />
+                <button type="submit" disabled={!restored || !query.trim() || submitting || authenticating || authRequired || active} className="rounded-xl bg-emerald-400 px-6 py-3 text-sm font-bold text-[#07120a] transition hover:bg-emerald-300 disabled:cursor-not-allowed disabled:opacity-40">{submitting ? "Starting…" : "Research NBA →"}</button>
+              </div>
+              <label htmlFor="research-date" className="mt-4 block text-xs font-semibold text-zinc-300">Game date (Eastern Time; leave blank for today)</label>
+              <input id="research-date" type="date" value={targetDate} onChange={event => setTargetDate(event.target.value)} className="mt-2 rounded-xl border border-white/10 bg-[#090e0b] px-4 py-2 text-sm text-white outline-none focus:border-emerald-400/60" />
+              <p className="mt-3 text-xs text-zinc-500">Natural-language search · public NBA schedule, roster, game-log and context sources</p>
+            </form>
+            {process.env.NODE_ENV === "development" && <button type="button" disabled={!restored || !query.trim() || submitting || active}
+              onClick={() => void startResearch("historical")}
+              className="mt-3 text-xs font-semibold text-zinc-400 underline disabled:opacity-40">
+              View retained historical research (local only)
+            </button>}
 
-        <main className="min-w-0 flex-1 overflow-y-auto pb-20 md:pb-6">
-          <div className={`flex min-w-0 gap-3 p-3 sm:gap-5 sm:p-5 ${criteria ? "" : "min-h-full items-center justify-center"}`}>
+            {storageWarning && <p role="status" className="mt-4 text-sm text-amber-200">{storageWarning}</p>}
+            {error && <div role="alert" className="mt-5 rounded-xl border border-red-400/25 bg-red-400/5 p-4 text-sm text-red-200"><p>{error}</p><div className="mt-3 flex flex-wrap gap-4">{authRequired && <button type="button" disabled={authenticating} onClick={() => void signInWithPasskey()} className="font-semibold underline underline-offset-4 disabled:opacity-60">{authenticating ? "Waiting for passkey…" : "Sign in with passkey"}</button>}{jobId && <><button type="button" onClick={() => { setError(""); setRetry(value => value + 1); }} className="font-semibold underline underline-offset-4">Retry status</button><button type="button" onClick={forgetJob} className="underline underline-offset-4">Forget research and start over</button></>}</div></div>}
+            {(submitting || jobId) && <section aria-live="polite" className="mt-7 rounded-2xl border border-white/10 bg-[#0d120f] p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-sm font-semibold text-white">Research progress</h2><span className="text-xs font-semibold text-emerald-300">{progressLabel}</span></div>
+              <div className="mt-4 flex gap-1.5" aria-hidden="true">{[0, 1, 2].map(step => <span key={step} className={`h-1 flex-1 rounded-full ${!error && job?.status === "COMPLETED" && liveResearch?.status !== "SOURCE_UNAVAILABLE" || step === 0 || step === 1 && job?.status === "RUNNING" ? "bg-emerald-400" : "bg-white/10"}`} />)}</div>
+              <p className="mt-3 text-xs text-zinc-400">{progressMessage}{!error && job && phaseLabel[job.phase] ? ` Phase: ${phaseLabel[job.phase]}.` : ""}{job?.targetDate ? ` Target date: ${job.targetDate}.` : ""}</p>
+            </section>}
 
-            {/* ── Center column ── */}
-            <div className="flex min-w-0 flex-1 flex-col gap-5">
+            {linkedResults && <SavedNBAResearchHistory key={linkedResults.sessionId}
+              researchSessionId={linkedResults.sessionId} date={linkedResults.date}
+              autoOpen embedded maxResults={25} includeStraightsTab />}
 
-              {/* DeepSide AI hero matching reference image */}
-              {conversation.length === 0 && !isSearching && (
-                <div className="mx-auto flex w-full max-w-[760px] flex-1 flex-col items-center justify-center pb-6 pt-6 sm:pt-14 text-center">
-                  <DeepSideLogo size="hero" showTagline={true} />
+            {liveResearch && job && <>
+              {(pricingRefreshError || job?.pricingRefresh) && <p role="status" className="mt-4 text-sm text-amber-200">
+                {pricingRefreshError || (job?.pricingRefresh === "PENDING" ? "Updating prices from verified receipts."
+                  : job?.pricingRefresh === "FAILED" ? "Price update failed. Showing the saved research without new prices."
+                    : "Price refresh is unavailable. Showing the saved research.")}
+              </p>}
+              <LiveResearchResults research={liveResearch} />
+              <SavedResearchArchive key={job.jobId} jobId={job.jobId} targetDate={liveResearch.targetDate} />
+            </>}
 
-                  {/* ── Search Bar matching reference image ── */}
-                  <div className="mt-8 w-full">
-                    <div className="relative flex h-14 sm:h-[58px] items-center rounded-full border border-[#00b4d8]/70 bg-[#050b18]/85 px-3 sm:px-4 shadow-[0_0_25px_rgba(0,180,216,0.3),inset_0_0_12px_rgba(0,180,216,0.08)] backdrop-blur-xl focus-within:border-[#38bdf8] focus-within:shadow-[0_0_35px_rgba(56,189,248,0.45)] transition-all">
-                      <svg className="h-5 w-5 shrink-0 text-slate-400 ml-2" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24">
-                        <circle cx="11" cy="11" r="8" />
-                        <line x1="21" y1="21" x2="16.65" y2="16.65" />
-                      </svg>
-                      <input
-                        ref={inputRef as unknown as React.RefObject<HTMLInputElement>}
-                        type="text"
-                        value={query}
-                        onChange={(e) => setQuery(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" && !e.shiftKey) {
-                            e.preventDefault();
-                            handleSubmit();
-                          }
-                        }}
-                        placeholder="Ask anything..."
-                        className="min-w-0 flex-1 bg-transparent px-3 text-sm sm:text-base text-white outline-none placeholder:text-slate-400 font-normal"
-                      />
-                      <button
-                        onClick={handleSubmit}
-                        disabled={isSearching || !query.trim()}
-                        aria-label="Search"
-                        title="Search with DeepSide AI"
-                        className="flex h-10 w-10 sm:h-11 sm:w-11 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-[#0284c7] via-[#0ea5e9] to-[#38bdf8] text-white shadow-[0_0_20px_rgba(14,165,233,0.85)] search-button-glow transition hover:scale-105 active:scale-95 disabled:opacity-50 disabled:shadow-none disabled:cursor-not-allowed disabled:scale-100"
-                      >
-                        <svg className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24">
-                          <line x1="5" y1="12" x2="19" y2="12" />
-                          <polyline points="12 5 19 12 12 19" />
-                        </svg>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* ── Feature Cards matching reference image ── */}
-                  <div className="mt-6 grid w-full grid-cols-1 gap-4 sm:grid-cols-2 sm:gap-5">
-                    {/* Card 1: AI Favorites */}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setQuery("Show me 5 high confidence MLB props 80%+");
-                        runSearch("Show me 5 high confidence MLB props 80%+");
-                      }}
-                      className="group relative flex items-center justify-between rounded-2xl border border-[#00b4d8]/65 bg-gradient-to-b from-[#0b172d]/90 to-[#040916]/95 p-4 sm:p-5 text-left backdrop-blur-md shadow-[0_0_25px_rgba(0,180,216,0.22),inset_0_0_15px_rgba(0,180,216,0.06)] hover:border-[#38bdf8] hover:shadow-[0_0_35px_rgba(56,189,248,0.4)] transition-all cursor-pointer"
-                    >
-                      <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
-                        <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-[#00b4d8]/50 bg-[#071936]/80 text-cyan-300 shadow-[0_0_12px_rgba(0,180,216,0.35)] group-hover:border-[#38bdf8] group-hover:text-cyan-200 transition">
-                          <svg className="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                            <rect x="4" y="3" width="16" height="18" rx="2" />
-                            <line x1="8" y1="8" x2="16" y2="8" />
-                            <line x1="8" y1="12" x2="16" y2="12" />
-                            <line x1="8" y1="16" x2="12" y2="16" />
-                          </svg>
-                        </div>
-                        <div className="min-w-0">
-                          <h3 className="text-base sm:text-[17px] font-bold tracking-tight text-white group-hover:text-cyan-100 transition">AI Favorites</h3>
-                          <p className="text-xs text-slate-300/80 truncate">Your saved picks and top targets.</p>
-                        </div>
-                      </div>
-                      <svg className="h-5 w-5 shrink-0 text-slate-400 group-hover:text-cyan-300 transition-colors ml-2" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                        <polyline points="9 18 15 12 9 6" />
-                      </svg>
-                    </button>
-
-                    {/* Card 2: Best +EV Plays */}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setQuery("Find me 15 plus-money MLB value plays");
-                        runSearch("Find me 15 plus-money MLB value plays");
-                      }}
-                      className="group relative flex items-center justify-between rounded-2xl border border-[#eab308]/65 bg-gradient-to-b from-[#1c1608]/90 to-[#0a0702]/95 p-4 sm:p-5 text-left backdrop-blur-md shadow-[0_0_25px_rgba(234,179,8,0.22),inset_0_0_15px_rgba(234,179,8,0.06)] hover:border-[#fde047] hover:shadow-[0_0_35px_rgba(234,179,8,0.4)] transition-all cursor-pointer"
-                    >
-                      <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
-                        <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-[#eab308]/50 bg-[#2b1f07]/80 text-amber-300 shadow-[0_0_12px_rgba(234,179,8,0.35)] group-hover:border-[#fde047] group-hover:text-amber-200 transition">
-                          <svg className="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                            <line x1="18" y1="20" x2="18" y2="9" />
-                            <line x1="12" y1="20" x2="12" y2="4" />
-                            <line x1="6" y1="20" x2="6" y2="14" />
-                          </svg>
-                        </div>
-                        <div className="min-w-0">
-                          <h3 className="text-base sm:text-[17px] font-bold tracking-tight text-white group-hover:text-amber-100 transition">Best +EV Plays</h3>
-                          <p className="text-xs text-amber-100/70 truncate">Highest value opportunities.</p>
-                        </div>
-                      </div>
-                      <svg className="h-5 w-5 shrink-0 text-amber-400/80 group-hover:text-amber-300 transition-colors ml-2" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                        <polyline points="9 18 15 12 9 6" />
-                      </svg>
-                    </button>
-                  </div>
-
-                  {/* Secondary suggestions */}
-                  <div className="flex flex-wrap justify-center gap-2 pt-5">
-                    {SECONDARY_SUGGESTIONS.map((s) => (
-                      <button
-                        key={s.label}
-                        onClick={() => {
-                          setQuery(s.query);
-                          runSearch(s.query);
-                        }}
-                        className="rounded-full border border-white/10 bg-white/[0.03] px-3.5 py-1.5 text-xs text-slate-400 transition hover:border-[#00b4d8]/50 hover:bg-[#00b4d8]/10 hover:text-cyan-300"
-                      >
-                        {s.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* ── Search when in conversation or results state ── */}
-              {(conversation.length > 0 || isSearching || results.length > 0) && (
-                <div className="mx-auto w-full max-w-[900px]">
-                  <div className="relative flex h-13 items-center rounded-full border border-[#00b4d8]/65 bg-[#050b18]/85 px-4 shadow-[0_0_20px_rgba(0,180,216,0.2)] backdrop-blur-xl focus-within:border-[#38bdf8] focus-within:shadow-[0_0_30px_rgba(56,189,248,0.35)] transition-all">
-                    <svg className="h-4 w-4 shrink-0 text-slate-400 ml-1" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24">
-                      <circle cx="11" cy="11" r="8" />
-                      <line x1="21" y1="21" x2="16.65" y2="16.65" />
-                    </svg>
-                    <input
-                      type="text"
-                      value={query}
-                      onChange={(e) => setQuery(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && !e.shiftKey) {
-                          e.preventDefault();
-                          handleSubmit();
-                        }
-                      }}
-                      placeholder="Ask anything..."
-                      className="min-w-0 flex-1 bg-transparent px-3 text-sm text-white outline-none placeholder:text-slate-400 font-normal"
-                    />
-                    <button
-                      onClick={handleSubmit}
-                      disabled={isSearching || !query.trim()}
-                      aria-label="Search"
-                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-[#0284c7] via-[#0ea5e9] to-[#38bdf8] text-white shadow-[0_0_15px_rgba(14,165,233,0.85)] search-button-glow transition hover:scale-105 active:scale-95 disabled:opacity-50"
-                    >
-                      <svg className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24">
-                        <line x1="5" y1="12" x2="19" y2="12" />
-                        <polyline points="12 5 19 12 12 19" />
-                      </svg>
-                    </button>
-                  </div>
-                  {agentError && finderStatus !== 'STORAGE_UNAVAILABLE' && process.env.NODE_ENV !== 'production' && (
-                    <div className="mt-4 rounded-2xl border border-amber-500/25 bg-amber-500/8 p-4 text-left">
-                      <p className="text-sm font-semibold text-amber-200">AI research agent unavailable</p>
-                      <p className="mt-1 text-xs text-amber-200/80">{agentError}</p>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <details className="min-w-0 border-y border-white/10 py-3">
-                <summary className="cursor-pointer text-left text-sm font-semibold text-slate-200">Research Filter</summary>
-                <div className="mt-3 min-w-0 space-y-3">
-                  <label className="flex items-center gap-3 text-xs text-slate-400">Sport
-                    <select aria-label="Research sport" disabled={isSearching || !sessionRestored} value={finderSport} onChange={event => setFinderSport(event.target.value)} className="min-h-9 rounded-md border border-white/10 bg-[#050b18] px-3 text-white">
-                      <option value="MLB">MLB</option><option value="NBA">NBA</option><option value="NFL">NFL</option>
-                    </select>
-                  </label>
-                  {finderSport === 'NBA' && <NBAResearchMarketFilter value={nbaResearchFilter} onChange={next => { sessionClearedRef.current = false; setNbaResearchFilter(next); }} disabled={isSearching || !sessionRestored} />}
-                  {finderSport === 'NBA' && <NBAHistoricalDemo filter={nbaResearchFilter} />}
-                </div>
-              </details>
-
-              {/* ── Loading animation ── */}
-              {isSearching && (
-                <div className="space-y-3">
-                  {(lastUserQuery || query) && (
-                    <div className="flex justify-end">
-                      <p className="max-w-[85%] rounded-2xl rounded-br-md border border-white/8 bg-white/5 px-4 py-2.5 text-sm text-slate-200">{lastUserQuery || query}</p>
-                    </div>
-                  )}
-                  <div className="rounded-2xl border border-cyan-400/25 bg-cyan-950/20 p-4 shadow-[0_0_20px_rgba(0,180,216,0.15)]" role="status" aria-live="polite">
-                    <div className="flex items-center gap-2">
-                      <span className="h-2 w-2 animate-pulse rounded-full bg-cyan-400" />
-                      <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-cyan-300">DeepSide AI is researching</p>
-                    </div>
-                    {researchScope && <p className="mt-2 text-base font-bold text-white">{researchScope.label}</p>}
-                    <p className="mt-1 text-sm text-slate-300">{researchScope?.games != null ? `Analyzing ${researchScope.games} game${researchScope.games === 1 ? '' : 's'} — loading sportsbook markets, researching candidates and applying DeepSide filters…` : 'Loading sportsbook markets, researching candidates and applying DeepSide filters…'}</p>
-                    <p className="mt-1 text-xs text-slate-500">{elapsedSeconds}s elapsed · complete slates can take a minute</p>
-                  </div>
-                </div>
-              )}
-
-              {/* ── Results ── */}
-              {!isSearching && (conversation.length > 0 || results.length > 0 || finderStatus !== 'IDLE') && (
-                <div className="space-y-4">
-
-                  {/* User query, then a state-specific research card — never raw tool/status codes. */}
-                  {lastUserQuery && (
-                    <div className="flex justify-end">
-                      <p className="max-w-[85%] rounded-2xl rounded-br-md border border-white/8 bg-white/5 px-4 py-2.5 text-sm text-slate-200">{lastUserQuery}</p>
-                    </div>
-                  )}
-
-                  {finderStatus === 'STORAGE_UNAVAILABLE' && (
-                    <ResearchStorageUnavailablePanel error={agentError} onRetry={retryLastSearch} />
-                  )}
-
-                  {recoveredResearch && canReuseResearchEvidence(recoveredResearch.scope, { sport: finderSport, date: finderDate }) && (
-                    <section aria-label="Previous research evidence" className="min-w-0 border-y border-amber-400/25 py-4">
-                      <p role="status" className="text-sm font-semibold text-amber-200">Previous research - refresh failed; not current recommendations</p>
-                      <p className="mt-1 text-xs text-slate-400">{recoveredResearch.scope.sport} / {recoveredResearch.scope.date} / Saved {recoveredResearch.capturedAt}</p>
-                      <ul className="mt-3 divide-y divide-white/10">
-                        {recoveredResearch.evidence.map((evidence, index) => (
-                          <li key={index} className="min-w-0 break-words py-2 text-sm text-slate-300">
-                            <p>{evidence.player} / {evidence.market} / {evidence.direction} {evidence.line}</p>
-                            <p className="text-xs text-slate-400">{evidence.book} / Quoted odds {evidence.odds > 0 ? '+' : ''}{evidence.odds} / Quote updated {evidence.quotedAt}</p>
-                            <p className="text-xs text-amber-200">{classifyEvidenceFreshness(evidence.quotedAt, Date.parse(recoveredResearch.capturedAt))}</p>
-                          </li>
-                        ))}
-                      </ul>
-                    </section>
-                  )}
-
-                  {(finderStatus === 'RESULTS' || finderStatus === 'NO_ELITE_RESULTS') && (
-                    <div className="rounded-2xl border border-white/8 bg-white/3 p-4">
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <p className={`text-[10px] font-bold uppercase tracking-[0.18em] ${hasIncompleteCoverage ? 'text-amber-300' : 'text-emerald-300'}`}>{hasIncompleteCoverage ? 'Partial Research Coverage' : '✓ Research Complete'}</p>
-                          <p className="mt-1 text-base font-bold text-white">{slateLabel}</p>
-                        </div>
-                        <button onClick={startNewSearch} className="min-h-9 shrink-0 rounded-xl border border-white/10 px-3 text-xs font-semibold text-slate-300 hover:text-white">New Search</button>
-                      </div>
-                      <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
-                        {nflLedger ? <NFLSlateSummary ledger={nflLedger} /> : coverage && (
-                          <span className="text-slate-300">
-                            <span className="font-bold text-white">{coverage.researched} / {coverage.expected}</span> games researched
-                            {coverage.researched < coverage.expected && <span className="text-amber-300"> · {coverage.expected - coverage.researched} unavailable</span>}
-                          </span>
-                        )}
-                        {finderStatus === 'RESULTS' && <span className={`font-semibold ${agentMeta?.includePasses === true ? 'text-rose-200' : 'text-emerald-300'}`}>
-                          {nbaPresentation?.recommendedCandidateIds?.length ?? results.length + gameResults.length} {agentMeta?.includePasses === true ? 'PASS candidate' : 'recommended play'}{(nbaPresentation?.recommendedCandidateIds?.length ?? results.length + gameResults.length) === 1 ? '' : 's'}
-                        </span>}
-                      </div>
-                      {finderStatus === 'RESULTS' && hasIncompleteCoverage && <p role="status" className="mt-3 border-l-2 border-amber-300 px-3 py-2 text-sm text-amber-100">
-                        Partial coverage: {nflLedger ? `${nflLedger.researchedGames} / ${nflLedger.eligiblePregame} pregame games researched; ` : ''}picks shown only for fully researched games.
-                      </p>}
-                      {finderSport === 'NBA' && typeof agentMeta?.unsupportedMarketNotice === 'string'
-                        && <p role="status" className="mt-3 border-l-2 border-amber-300 px-3 py-2 text-xs leading-relaxed text-amber-100">{agentMeta.unsupportedMarketNotice}</p>}
-                      {Array.isArray(agentMeta?.coverage) && <div className="mt-3 space-y-1 border-t border-white/8 pt-3">
-                        {(agentMeta.coverage as Array<{ sport: string; status: string; gamesEvaluated: number | null; candidatesResearched: number | null }>).map(entry => (
-                          <p key={entry.sport} className="text-xs text-slate-400">{entry.sport.toUpperCase()}: {entry.status.replaceAll('_', ' ').toLowerCase()} · {entry.gamesEvaluated ?? 'unknown'} games evaluated · {entry.candidatesResearched ?? 'unknown'} candidates researched</p>
-                        ))}
-                      </div>}
-                      {finderStatus === 'RESULTS' && <div className="mt-3 flex flex-wrap gap-1.5" aria-label="Recommendation counts by tier">
-                        {(['NUKE', 'ELITE', 'SHARP', 'EDGE', 'LEAN', ...(agentMeta?.includePasses === true ? ['PASS' as const] : [])] as const).filter((tier) => (tierCounts[tier] ?? 0) > 0).map((tier) => (
-                          <span key={tier} className={`rounded-full border px-2 py-1 text-[10px] font-bold ${PICK_TIER_STYLES[tier].badge}`}>{tier} {tierCounts[tier]}</span>
-                        ))}
-                      </div>}
-                      {finderStatus === 'NO_ELITE_RESULTS' && (
-                        <div className="mt-4 border-t border-white/6 pt-4">
-                          <p className="text-sm font-black uppercase tracking-[0.14em] text-white">No recommendable plays</p>
-                          <p className="mt-1 text-sm text-slate-400">{hasIncompleteCoverage ? 'Some sportsbook markets could not be evaluated. See sport coverage above; unavailable wagers are not treated as researched rejections.' : 'DeepSide found no plays that passed publication gates and the requested quality floor.'}</p>
-                          <button onClick={adjustSearch} className="mt-3 min-h-10 rounded-xl border border-emerald-400/30 bg-emerald-400/10 px-4 text-sm font-semibold text-emerald-300">Adjust Search</button>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {finderStatus === 'NO_ELITE_RESULTS' && closestMisses.length > 0 && (
-                    <section className="space-y-3">
-                      <div className="rounded-xl border border-amber-400/25 bg-amber-400/8 px-4 py-3">
-                        <p className="text-sm font-black uppercase tracking-[0.14em] text-amber-200">Closest Misses</p>
-                        <p className="mt-1 text-xs text-amber-100/70">Nearest to DeepSide&apos;s requirements. Not official picks.</p>
-                      </div>
-                      <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
-                        {closestMisses.map((result, index) => (
-                          <StructuredPickCard key={result.prop.id} result={result} index={index} expanded={false} selectedForCompare={false} onToggle={() => {}} onCompare={() => {}} />
-                        ))}
-                      </div>
-                    </section>
-                  )}
-
-                  {(finderStatus === 'DATA_UNAVAILABLE' || finderStatus === 'SPORTSBOOK_UNAVAILABLE') && (
-                    <div className="rounded-2xl border border-amber-400/25 bg-amber-400/5 p-5">
-                      <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-amber-300">Data Unavailable</p>
-                      <p className="mt-1 text-base font-bold text-white">{slateLabel}</p>
-                      <p className="mt-3 text-sm text-slate-300">{loadDetail ?? 'Sportsbook data isn\'t available for this slate yet.'}</p>
-                      <p className="mt-1 text-sm text-slate-400">Try another date or check again when markets are available.</p>
-                      <button onClick={adjustSearch} className="mt-4 min-h-10 rounded-xl border border-amber-400/30 bg-amber-400/10 px-4 text-sm font-semibold text-amber-200">Try Another Date</button>
-                    </div>
-                  )}
-
-                  {finderStatus === 'RESEARCH_INCOMPLETE' && (
-                    <section className="space-y-3 border-t border-amber-400/25 py-4">
-                      <p className="text-sm font-bold text-amber-200">{nflLedger && nflLedger.researchedGames > 0 ? 'Partial coverage' : 'Research Incomplete'}</p>
-                      <p className="text-base font-bold text-white">{slateLabel}</p>
-                      <p className="text-sm text-slate-300">{nflLedger && nflLedger.researchedGames > 0
-                        ? 'No qualifying picks were found in the fully researched games. Other games could not be fully researched.'
-                        : nflLedger && nflLedger.eligiblePregame > 0 && nflLedger.retrievedGames === nflLedger.eligiblePregame && nflLedger.zeroMarketGames === nflLedger.eligiblePregame && nflLedger.failedGames === 0 && nflLedger.notFetchedGames === 0
-                        ? 'Sportsbook player-prop markets have not been posted for this slate yet.'
-                        : 'Required sportsbook market data is currently unavailable.'}</p>
-                      <p className="text-sm text-slate-400">Picks require complete market data and research evidence for their game. Missing games are not treated as researched rejections.</p>
-                      {nflLedger && <NFLSlateSummary ledger={nflLedger} />}
-                    </section>
-                  )}
-
-                  {finderStatus === 'TEMP_UNAVAILABLE' && (
-                    <div className="rounded-2xl border border-amber-400/25 bg-amber-400/5 p-5">
-                      <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-amber-300">Sportsbook Data Temporarily Unavailable</p>
-                      <p className="mt-1 text-base font-bold text-white">{slateLabel}</p>
-                      <p className="mt-3 text-sm text-slate-300">DeepSide couldn&apos;t retrieve the latest markets for this search.</p>
-                      <p className="mt-1 text-sm text-slate-400">Please try again shortly.</p>
-                      <button onClick={retryLastSearch} className="mt-4 min-h-10 rounded-xl border border-amber-400/30 bg-amber-400/10 px-4 text-sm font-semibold text-amber-200">Try Again</button>
-                    </div>
-                  )}
-
-                  {(finderStatus === 'CONNECTION_ERROR' || finderStatus === 'ERROR') && (
-                    <div className="rounded-2xl border border-rose-400/25 bg-rose-400/5 p-5">
-                      <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-rose-300">⚠ Data Connection Issue</p>
-                      <p className="mt-2 text-sm text-slate-300">DeepSide couldn&apos;t load the sportsbook data needed for this search.</p>
-                      {process.env.NODE_ENV !== 'production' && agentError && <p className="mt-2 font-mono text-[10px] text-slate-500">[dev] {agentError}</p>}
-                      <button onClick={retryLastSearch} className="mt-4 min-h-10 rounded-xl border border-rose-400/30 bg-rose-400/10 px-4 text-sm font-semibold text-rose-200">Try Again</button>
-                    </div>
-                  )}
-
-                  {finderStatus === 'SLATE_COMPLETE' && (
-                    <div className="rounded-2xl border border-white/8 bg-white/3 p-5">
-                      <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-slate-400">Slate Complete</p>
-                      <p className="mt-1 text-base font-bold text-white">{slateLabel}</p>
-                      <p className="mt-3 text-sm text-slate-400">{loadDetail ?? 'Every game on this slate has finished, so props are no longer offered.'}</p>
-                      <button onClick={adjustSearch} className="mt-4 min-h-10 rounded-xl border border-white/10 px-4 text-sm font-semibold text-slate-200">Try Another Date</button>
-                    </div>
-                  )}
-
-                  {(finderStatus === 'CLARIFY' || finderStatus === 'ANSWER') && latestAiReply && (
-                    <div className="rounded-2xl border border-white/8 bg-white/3 p-5">
-                      <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-emerald-300">{finderStatus === 'CLARIFY' ? 'One Quick Question' : 'DeepSide AI'}</p>
-                      <StructuredAnswer text={latestAiReply} />
-                    </div>
-                  )}
-
-                  {selectedIds.size >= 2 && (
-                    <button onClick={() => comparePanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })} className="min-h-10 w-full rounded-xl bg-teal-500 px-3 text-sm font-bold text-slate-950 hover:bg-teal-400 sm:w-auto">
-                      Compare {selectedIds.size} Plays
-                    </button>
-                  )}
-
-                  {/* Result cards */}
-                  {mlbGameMarkets && <MLBMarketResearch research={mlbGameMarkets} coverage={agentMeta?.mlbGameCoverage} meta={agentMeta} />}
-                  {!mlbGameMarkets && agentMeta?.mlbGameCoverage != null && <MLBGameCoverage coverage={agentMeta.mlbGameCoverage} />}
-                  {finderSport === 'NBA' && nbaPresentation && <NBAPresentationCards presentation={nbaPresentation} />}
-                  {finderSport === 'NBA' && nbaPresentation && nbaV2Diagnostics.some(row => row.status === 'EVALUATED') && <section className="space-y-2 border-t border-amber-400/20 pt-4">
-                    <h2 className="text-xs font-bold uppercase text-amber-300">Early-season research · Unvalidated V2 estimates · Not picks</h2>
-                    <p className="text-[11px] text-slate-400">{nbaV2Diagnostics[0].label} Hypothetical EV uses the cached sportsbook price; V2 EV has not been validated against historical prices.</p>
-                    <div className="space-y-1">{nbaV2Diagnostics.filter(row => row.status === 'EVALUATED')
-                      .sort((first, second) => (second.hypotheticalEvPercent ?? -Infinity) - (first.hypotheticalEvPercent ?? -Infinity)).map(row => (
-                      <div key={row.candidateId} className="grid grid-cols-[1fr_auto] gap-2 rounded-lg bg-white/[0.03] px-3 py-2 text-xs text-slate-300">
-                        <span>{row.player} · {row.market} {row.side} {row.line} ({row.odds != null && row.odds > 0 ? `+${row.odds}` : row.odds}{row.book ? ` ${row.book}` : ''})</span>
-                        <span className="text-slate-400">V2 {((row.probability ?? 0) * 100).toFixed(1)}% · hyp. EV {row.hypotheticalEvPercent?.toFixed(1)}% · {row.priorSeasonGames} prior / {row.currentSeasonGames} current games</span>
-                      </div>))}</div>
-                  </section>}
-                  {modeledGames.length > 0 && <section className="space-y-3 border-t border-white/10 pt-4">
-                    <h2 className="text-xs font-bold uppercase text-slate-400">Team research · Not a recommendation</h2>
-                    <div className="grid grid-cols-1 gap-x-6 xl:grid-cols-2">{modeledGames.filter(record => !gameResults.some(game => game.gameId === record.gameId)).map(record => <NBAModeledGameResearch key={record.gameId} record={record} />)}</div>
-                  </section>}
-                  {results.length + gameResults.length > 0 && (
-                    <>
-                      {finderSport === 'NFL' && ledgerCaptureIssue && <p role="status" className="border-l-2 border-amber-300 px-3 py-2 text-xs text-amber-100">{ledgerCaptureIssue}</p>}
-                      <h2 className="pt-1 text-xs font-black uppercase tracking-[0.2em] text-slate-400">{agentMeta?.includePasses === true ? 'Rejected Candidates' : 'Recommendations'}</h2>
-                      <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
-                        {[...visibleResults.map((result, index) => ({ rank: result.sourceRecord?.rank ?? index + 1, prop: result, index })),
-                          ...gameResults.map(game => ({ rank: game.rank, game }))].sort((first, second) => first.rank - second.rank).map(entry => 'game' in entry
-                          ? <NBAGameRecommendationCard key={entry.game.candidateId} record={entry.game} /> : (
-                          <StructuredPickCard
-                            key={entry.prop.prop.id}
-                            result={entry.prop}
-                            index={entry.rank - 1}
-                            expanded={selectedPlayIndex === entry.index}
-                            selectedForCompare={selectedIds.has(entry.prop.prop.id)}
-                            onToggle={() => setSelectedPlayIndex((selected) => selected === entry.index ? null : entry.index)}
-                            onCompare={toggleSelect}
-                          />
-                        ))}
-                      </div>
-                      {selectedPlayIndex != null && visibleResults[selectedPlayIndex] && (
-                        <TabbedPlayResearch
-                          results={[visibleResults[selectedPlayIndex]]}
-                          selectedIndex={0}
-                          onSelect={() => {}}
-                          onCompare={toggleSelect}
-                          onAsk={(followUp) => { setQuery(followUp); runSearch(followUp); }}
-                          finderDate={finderDate}
-                          showSelector={false}
-                        />
-                      )}
-                      {keyFindings.length > 0 && (
-                        <section className="rounded-2xl border border-white/8 bg-white/3 p-4">
-                          <h2 className="text-xs font-black uppercase tracking-[0.2em] text-slate-400">Key Findings</h2>
-                          <ul className="mt-2 space-y-1.5 text-sm text-slate-300">
-                            {keyFindings.map((finding) => <li key={finding} className="flex gap-2"><span className="text-emerald-400">•</span><span>{finding}</span></li>)}
-                          </ul>
-                        </section>
-                      )}
-                    </>
-                  )}
-
-                  {/* Show More */}
-                  {showCount < results.length && (
-                    <button onClick={() => setShowCount((n) => Math.min(n + 15, results.length))}
-                      className="w-full rounded-2xl border border-white/6 bg-white/3 py-3 text-sm text-slate-400 transition hover:border-white/12 hover:text-white">
-                      Show More ({results.length - showCount} remaining)
-                    </button>
-                  )}
-
-                  {/* Compare panel */}
-                  {selectedResults.length >= 2 && (
-                    <div ref={comparePanelRef} className="overflow-hidden rounded-2xl border border-teal-500/20 bg-teal-500/5">
-                      <div className="border-b border-white/5 px-4 py-3 flex items-center justify-between">
-                        <h3 className="font-semibold text-white">Comparing {selectedResults.length} Plays</h3>
-                        <button onClick={() => setSelectedIds(new Set())} className="text-xs text-slate-400 hover:text-white">Clear</button>
-                      </div>
-                      <div className="overflow-x-auto">
-                        <table className="w-full text-xs">
-                          <thead>
-                            <tr className="border-b border-white/5">
-                              <th className="px-4 py-2 text-left text-[9px] font-semibold uppercase text-slate-600">Metric</th>
-                              {selectedResults.map((r) => (
-                                <th key={r.prop.id} className="px-3 py-2 text-center">
-                                  <PlayerAvatar playerId={r.prop.playerId} playerName={r.prop.player} size={24} className="mx-auto" />
-                                  <p className="mt-1 text-[9px] font-semibold text-white">{r.prop.player.split(" ")[1] ?? r.prop.player}</p>
-                                </th>
-                              ))}
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-white/4">
-                            {[
-                              { label: "AI Match %", fn: (r: AiResult) => r.matchScore + "%" },
-                              { label: "Confidence", fn: (r: AiResult) => r.prop.confidence + "%" },
-                              { label: "Risk", fn: (r: AiResult) => r.riskLevel },
-                              { label: "L5", fn: (r: AiResult) => r.prop.hitRates.last5 + "%" },
-                              { label: "L10", fn: (r: AiResult) => r.prop.hitRates.last10 + "%" },
-                              { label: "L20", fn: (r: AiResult) => r.prop.hitRates.last20 + "%" },
-                              { label: "Odds", fn: (r: AiResult) => r.prop.overOdds },
-                            ].map(({ label, fn }) => (
-                              <tr key={label} className="hover:bg-white/4">
-                                <td className="px-4 py-2 text-[9px] text-slate-500">{label}</td>
-                                {selectedResults.map((r) => <td key={r.prop.id} className="px-3 py-2 text-center font-semibold text-white">{fn(r)}</td>)}
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Disclaimer */}
-                  <p className="text-center text-[10px] text-slate-600">
-                    DeepSide provides research and analytical tools. AI results are not guarantees of outcomes. Bet responsibly.
-                  </p>
-                </div>
-              )}
-            </div>
-
-            {/* ── Right sidebar ── */}
-            {(conversation.length > 0 || isSearching || results.length > 0) && (
-              <aside className="hidden w-[240px] shrink-0 space-y-4 xl:flex xl:flex-col">
-                <NewsUnavailablePanel />
-                {/* Recent searches */}
-                {recentSearches.length > 0 && (
-                  <div className="rounded-2xl border border-white/6 bg-white/3 p-4">
-                    <h3 className="mb-3 text-sm font-semibold text-white">Recent AI Searches</h3>
-                    <div className="space-y-1.5">
-                      {recentSearches.map((s) => (
-                        <button key={s} onClick={() => { setQuery(s); runSearch(s); }}
-                          className="block w-full truncate rounded-lg px-2.5 py-2 text-left text-[11px] text-slate-400 transition hover:bg-white/8 hover:text-white">
-                          {s}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* Last analysis */}
-                {analysisChips.length > 0 && (
-                  <div className="rounded-2xl border border-teal-500/15 bg-teal-500/5 p-4">
-                    <div className="mb-2 flex items-center justify-between">
-                      <h3 className="text-sm font-semibold text-white">Last Analysis</h3>
-                      <button onClick={() => { lastVerifiedResearch.current = null; setRecoveredResearch(null); setResults([]); setNbaPresentation(null); setMlbGameMarkets(null); setToolTrace([]); }} className="text-[10px] text-slate-500 hover:text-white">Clear</button>
-                    </div>
-                    <div className="space-y-1">
-                      {analysisChips.map(({ label, value }) => (
-                        <div key={label} className="flex items-center justify-between text-[10px]">
-                          <span className="text-slate-500">{label}</span>
-                          <span className="font-semibold text-teal-400">{value}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </aside>
-            )}
+            {historicalResults && <section className="mt-10" aria-label="Historical results">
+              <div className="flex flex-wrap items-end justify-between gap-3"><div><p className="text-xs font-bold uppercase tracking-[0.16em] text-emerald-400">Archive results</p><h2 className="mt-2 text-2xl font-semibold text-white">Historical rankings</h2></div><p className="text-xs text-zinc-500">{historicalResults.views.BEST.dataDate ? `Data date: ${historicalResults.views.BEST.dataDate}` : "Data date unavailable"} · Audit recorded: {historicalResults.views.BEST.capturedAt}</p></div>
+              <p className="mt-2 text-sm text-amber-200">Historical research, not recommendations. Odds are expired; receipt authentication and sportsbook settlement are unverified. Probabilities and EV are unvalidated, and no tier is qualified. Best archived prices do not establish simultaneous availability.</p>
+              {historicalResults.schema === "deepside2-historical-search-result/2" && <p className="mt-2 text-xs text-zinc-400">This older saved result does not include captured evidence values; start a new local historical search to see them.</p>}
+              {selected && <p className="mt-2 text-xs text-zinc-400">Showing {displayedHistorical.length} of {historicalCards.length} distinct archived selections from {selected.candidateCount} rows; {selected.excludedByOddsRestriction} excluded by the -600 odds limit.</p>}
+              {historicalResults.schema === "deepside2-historical-search-result/1" && <p className="mt-2 text-xs text-amber-200">This older saved result contains only its original top 25 per view. The best price across the full archive and the Straights view are unavailable; start a new local historical search for the full rankings.</p>}
+              <div className="mt-5 flex flex-wrap gap-2" role="group" aria-label="Select historical ranking">
+                {TABS.map(([key, label]) => <button key={key} type="button" onClick={() => { setView(key); setShowAllHistorical(false); }} aria-pressed={view === key} className={`rounded-xl border px-4 py-2.5 text-xs font-bold uppercase ${view === key ? "border-sky-400 bg-sky-600 text-white" : "border-white/15 bg-[#101318] text-zinc-300 hover:text-white"}`}>{label}</button>)}
+              </div>
+              {selected && selected.limitations.length > 0 && <details className="mt-4 text-xs leading-relaxed text-zinc-400"><summary className="cursor-pointer text-zinc-300">Archive limitations</summary><ul className="mt-2 list-disc space-y-1 pl-4">{selected.limitations.map((item, i) => <li key={i}>{item}</li>)}</ul></details>}
+              <div className="mt-5 space-y-3">{displayedHistorical.length ? displayedHistorical.map((card, i) => <HistoricalCard key={card.id} card={card} rank={i + 1}
+                evidence={card.evidenceKey ? historicalResults.evidenceSets?.[card.evidenceKey] ?? card.evidence : card.evidence} />) : <p className="rounded-2xl border border-white/10 p-6 text-sm text-zinc-400">{selected ? "No historical results in this view." : "This view is unavailable in the older saved result."}</p>}</div>
+              {(showAllHistorical || historicalCards.length > 25) && <button type="button" onClick={() => setShowAllHistorical(value => !value)}
+                className="mt-4 rounded-xl border border-white/10 px-4 py-2 text-sm font-semibold text-emerald-300 hover:text-white">{showAllHistorical ? "Show top 25" : "Show all"}</button>}
+            </section>}
           </div>
         </main>
       </div>
-      </div>
-
-      {/* Mobile Bottom Navigation Bar */}
-      <MobileBottomNav currentPath="/ai" />
     </div>
   );
 }

@@ -9,8 +9,11 @@ export function selectNBAAsOfHistory(input: {
   targetGameId: string;
   targetSeason: number | null;
   targetPhase: Exclude<NBASeasonPhase, 'PRESEASON' | 'ALL_STAR'>;
+  evaluatedAt?: string;
 }): NBAObservedGame[] {
-  const cutoff = Date.parse(input.targetTipoff);
+  const tipoff = Date.parse(input.targetTipoff);
+  const evaluation = input.evaluatedAt == null ? tipoff : Date.parse(input.evaluatedAt);
+  const cutoff = Math.min(tipoff, evaluation);
   if (!Number.isFinite(cutoff) || input.targetSeason == null || input.targetPhase === 'UNKNOWN') return [];
   const byGame = new Map<string, NBAObservedGame>();
   for (const observation of input.observations) {

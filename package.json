@@ -3,18 +3,32 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
-    "build": "next build",
-    "build:verify": "NEXT_DIST_DIR=.next-verify next build",
+    "dev": "node --experimental-transform-types scripts/deepside2-local-dev.mjs",
+    "prebuild": "npm run nba:preview-deployment-config:verify && npm run nba:model-revision:verify",
+    "build": "next build --webpack",
+    "prebuild:verify": "npm run nba:preview-deployment-config:verify && npm run nba:model-revision:verify",
+    "build:verify": "NEXT_DIST_DIR=.next-verify next build --webpack",
     "start": "next start",
     "lint": "eslint",
-    "test": "vitest run"
+    "test": "npm run test:vitest && npm run test:node",
+    "test:vitest": "vitest run",
+    "nba:model-revision:verify": "node scripts/verify-nba-player-model-manifest.mjs",
+    "nba:preview-deployment-config:verify": "node scripts/verify-nba-bridge-deployment-config.mjs",
+    "deepside2:import-audit": "node scripts/import-deepside2-retained-audit.mjs",
+    "deepside2:preview-worker": "node --experimental-transform-types scripts/deepside2-preview-worker.mjs",
+    "deepside2:preview-queue:init": "node --experimental-transform-types scripts/initialize-deepside2-preview-queue.mjs",
+    "test:node": "node --test lib/nba/historyUpdateCore.test.mjs scripts/audit-nba-full-slate-history.test.mjs scripts/check-nba-free-evidence-local.test.mjs scripts/local-operator-secret.test.mjs scripts/nba-approved-integrity.test.mjs scripts/nba-live-readiness.test.mjs scripts/nba-readiness-budget.test.mjs scripts/nba-v1-watchlist.test.mjs scripts/prepare-controlled-nba-inventory.test.mjs scripts/run-controlled-nba-research.test.mjs scripts/run-next-approved-nba-research.test.mjs scripts/vercel-env-wire.test.mjs scripts/verify-nba-seasonal-research.test.mjs scripts/verify-nba-bridge-deployment-config.test.mjs"
   },
   "dependencies": {
+    "@simplewebauthn/browser": "^14.2.0",
+    "@simplewebauthn/server": "^14.2.1",
+    "@vercel/blob": "2.9.0",
     "htmlparser2": "12.0.0",
-    "next": "16.2.12",
+    "next": "16.4.6",
     "react": "19.2.4",
     "react-dom": "19.2.4",
+    "source-map-js": "1.2.2",
+    "undici": "^6.29.1",
     "unpdf": "1.8.1"
   },
   "devDependencies": {
@@ -23,10 +37,13 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
-    "eslint-config-next": "16.2.12",
+    "eslint-config-next": "16.4.3",
     "tailwindcss": "^4",
     "typescript": "^5",
     "vite": "^8.2.2",
     "vitest": "^5.0.0"
+  },
+  "overrides": {
+    "source-map-js": "1.2.2"
   }
 }

@@ -38,7 +38,7 @@ export function estimateNBAMinutes(input: {
   let uncertainty = Math.max(sd, 1);
   const injuryPenalty: Partial<Record<NBAInjuryEvidence, number>> = {
     FEED_UNAVAILABLE: 0.5, REPORT_MISSING: 0.35, UNKNOWN: 0.5, PROBABLE: 0.12, QUESTIONABLE: 0.3, DOUBTFUL: 0.6, OUT: 1,
-    MINUTES_RESTRICTED: 0.5,
+    MINUTES_RESTRICTED: 0.5, NOT_LISTED: 0.2,
   };
   const penalty = injuryPenalty[input.injury] ?? 0;
   if (penalty > 0) {
@@ -52,7 +52,7 @@ export function estimateNBAMinutes(input: {
   const reliability = input.injury === 'OUT' ? 'UNRELIABLE'
     : values.length < PREFERRED_MINUTES_GAMES || Math.abs(roleChange ?? 0) >= 0.2 || input.injury === 'FEED_UNAVAILABLE'
       || input.injury === 'UNKNOWN' || input.injury === 'DOUBTFUL' || input.injury === 'MINUTES_RESTRICTED' || input.context?.minutesRestricted ? 'LOW'
-      : input.injury === 'QUESTIONABLE' || input.injury === 'PROBABLE' || input.injury === 'REPORT_MISSING' ? 'MEDIUM' : 'HIGH';
+      : input.injury === 'QUESTIONABLE' || input.injury === 'PROBABLE' || input.injury === 'REPORT_MISSING' || input.injury === 'NOT_LISTED' ? 'MEDIUM' : 'HIGH';
   if (input.injury === 'OUT') reasons.push('PLAYER_REPORTED_OUT');
   return { mean: Math.max(0, Math.min(MAX_NBA_MINUTES, expected)), uncertainty, sampleSize: values.length, recentMean, seasonMean, roleChange, reliability, reasons };
 }

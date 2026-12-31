@@ -279,6 +279,8 @@ export function analyzePickCandidate(input: EliteCandidateInput): EliteResearchA
   // rather than shown with a caveat that a reader could miss.
   const evPercent = priceCurrent ? rawEv : null;
   const priceEdgePercent = priceCurrent ? rawPriceEdge : null;
+  const roundedEv = evPercent != null ? Number(evPercent.toFixed(1)) : null;
+  const roundedPriceEdge = priceEdgePercent != null ? Number(priceEdgePercent.toFixed(1)) : null;
 
   // ── hard rejections: only things that make the candidate impossible to evaluate or clearly wrong ──
   // Stale prices are NOT rejected here; they are handled once via priceCurrent.
@@ -465,8 +467,8 @@ export function analyzePickCandidate(input: EliteCandidateInput): EliteResearchA
     marketFamily: model?.family ?? null,
     zSeparation: model?.zSeparation ?? null,
     probabilityDivergence: calibrated?.divergence ?? null,
-    priceEdgePercent: priceEdgePercent != null ? Number(priceEdgePercent.toFixed(1)) : null,
-    evPercent: evPercent != null ? Number(evPercent.toFixed(1)) : null,
+    priceEdgePercent: roundedPriceEdge === 0 ? 0 : roundedPriceEdge,
+    evPercent: roundedEv === 0 ? 0 : roundedEv,
     rawHitRate,
     contextAdjustedHitRate: input.usageAvailable && input.roleKnown ? rawHitRate : null,
     qualification,

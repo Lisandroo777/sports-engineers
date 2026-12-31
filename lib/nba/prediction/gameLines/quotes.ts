@@ -1,6 +1,7 @@
 import { readPersistentCache, readStalePersistentCache } from '../../../odds/persistentCache';
 import type { GameQuote, QuoteBinding } from './types';
 import { NBA_ACTIVATION_MARKETS, nbaActivationCacheKey } from '../activationCache';
+import { nbaResearchReceiptKey, type NBAResearchReceipt } from '../researchReceipt';
 
 const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
@@ -66,15 +67,39 @@ export async function loadCachedNBAGameQuotes(input: { cacheKey: string; binding
     || !approvedMixedKey && markets.some(market => !['h2h', 'spreads', 'totals', 'team_totals'].includes(market))) return unavailable('Not an existing supported NBA game-odds cache key');
   const requestedEvent = url.pathname.match(/\/events\/([^/]+)\/odds$/)?.[1];
   if (requestedEvent && decodeURIComponent(requestedEvent) !== input.binding.eventId) return unavailable('Cache request event does not match target event');
-  const entry = await readPersistentCache<unknown>(input.cacheKey)
+  let entry = await readPersistentCache<unknown>(input.cacheKey)
     ?? (approvedMixedKey ? await readStalePersistentCache<unknown>(input.cacheKey) : null);
+  let receiptMarketObservedAt: Record<string, string> | null = null;
+  if (!entry && /^[a-f0-9]{32}$/.test(input.binding.eventId)) {
+    const key = nbaResearchReceiptKey(input.binding.eventId);
+    const saved = await readPersistentCache<NBAResearchReceipt>(key);
+    if (saved?.key === key && saved.expiresAt > time && saved.data.regions.join(',') === 'us,us2') {
+      const requested = saved.data.requestedMarkets.filter(market => markets.includes(market)
+        && ['h2h', 'spreads', 'totals', 'team_totals'].includes(market));
+      const observed = requested.map(market => Date.parse(saved.data.marketObservedAt?.[market] ?? saved.data.observedAt));
+      if (observed.length && observed.every(stamp => Number.isFinite(stamp) && stamp <= time)) {
+        receiptMarketObservedAt = Object.fromEntries(requested.map((market, index) => [market,
+          new Date(observed[index]).toISOString()]));
+        entry = { ...saved, key: input.cacheKey, cachedAt: Math.min(...observed), data: { ...saved.data.data,
+          bookmakers: saved.data.data.bookmakers?.map(book => ({ ...book, markets: book.markets?.filter(market => requested.includes(market.key)) })) } };
+      }
+    }
+  }
   if (!entry || !Number.isFinite(entry.cachedAt) || entry.cachedAt > time) return unavailable('No existing timestamped pre-prediction game-line cache receipt; no network request made');
   if (entry.key !== input.cacheKey) return unavailable('Stored request receipt does not match requested NBA cache key');
   const events = Array.isArray(entry.data) ? entry.data : [entry.data];
   const event = events.find(value => record(value).id === input.binding.eventId);
   if (record(event).sport_key != null && record(event).sport_key !== 'basketball_nba') return unavailable('Cached event sport does not match NBA');
-  const normalized = normalizeNBAGameQuotes(event, new Date(entry.cachedAt).toISOString());
-  const quotes = normalized.quotes.filter(quote => nameKey(quote.homeTeam) === nameKey(input.binding.homeTeam) && nameKey(quote.awayTeam) === nameKey(input.binding.awayTeam)
+  const normalizedQuotes = receiptMarketObservedAt
+    ? Object.entries(receiptMarketObservedAt).flatMap(([marketKey, observedAt]) => {
+      const marketEvent = { ...record(event), bookmakers: list(record(event).bookmakers).map(bookValue => {
+        const book = record(bookValue);
+        return { ...book, markets: list(book.markets).filter(market => record(market).key === marketKey) };
+      }) };
+      return normalizeNBAGameQuotes(marketEvent, observedAt).quotes;
+    })
+    : normalizeNBAGameQuotes(event, new Date(entry.cachedAt).toISOString()).quotes;
+  const quotes = normalizedQuotes.filter(quote => nameKey(quote.homeTeam) === nameKey(input.binding.homeTeam) && nameKey(quote.awayTeam) === nameKey(input.binding.awayTeam)
     && Date.parse(quote.updatedAt) <= Date.parse(quote.observedAt) && Date.parse(quote.observedAt) <= time
     && Date.now() - Date.parse(quote.updatedAt) <= 3600000 && time - Date.parse(quote.updatedAt) <= 3600000);
   return quotes.length ? { status: 'AVAILABLE' as const, quotes, reason: null } : unavailable('Cached event has no supported quotes matching verified home/away identity');

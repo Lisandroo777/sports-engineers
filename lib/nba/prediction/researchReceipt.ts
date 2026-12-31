@@ -1,6 +1,7 @@
 import { readPersistentCache, readStalePersistentCache, writePersistentCache } from '../../odds/persistentCache';
 import { NBA_RESEARCH_MARKETS, type NBAResearchFilter } from '../researchMarkets';
-import type { OddsEvent } from '../../odds/types';
+import type { NormalizedProp, OddsEvent } from '../../odds/types';
+import { getNBAMarketMetadata } from '../oddsTypes';
 
 export function nbaResearchSlateDate(tipoff: string): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(tipoff));
@@ -11,7 +12,7 @@ export async function loadNBAResearchEvents(date: string): Promise<OddsEvent[]> 
 }
 
 export const NBA_VERIFIED_RESEARCH_MARKETS = NBA_RESEARCH_MARKETS.filter(entry => ![
-  'player_field_goals', 'player_frees_made', 'player_frees_attempts', 'player_turnovers', 'player_fantasy_points',
+  'player_field_goals', 'player_frees_made', 'player_frees_attempts', 'player_fantasy_points',
   'field_goals_attempted', 'three_pointers_attempted', 'two_pointers_made', 'dunks', 'defensive_rebounds',
   'offensive_rebounds', 'personal_fouls', 'points_q2', 'points_q3', 'points_q4',
 ].includes(entry.id)).map(entry => entry.id);
@@ -37,6 +38,12 @@ export function nbaResearchReceiptKey(eventId: string) {
   return `nba:research-receipt:v1:${eventId}:us,us2`;
 }
 
+export function nbaResearchMarketFreshnessMs(marketId: string): number {
+  return marketId.endsWith('_q1') ? 120000 : 300000;
+}
+
+export const NBA_RESEARCH_MINIMUM_QUOTE_VALIDITY_MS = 90000;
+
 export function normalizeNBAResearchReceipt(receipt: NBAResearchReceipt, expected: {
   id: string; tipoff: string; homeTeam: string; awayTeam: string;
 }, filter?: NBAResearchFilter, now = Date.now()): NBAResearchQuote[] {
@@ -55,7 +62,7 @@ export function normalizeNBAResearchReceipt(receipt: NBAResearchReceipt, expecte
     const marketObserved = Date.parse(marketObservedAt);
     const updated = Date.parse(market.last_update ?? '');
     if (!Number.isFinite(updated) || !Number.isFinite(marketObserved) || marketObserved > now || updated > marketObserved
-      || now - updated > (market.key.endsWith('_q1') ? 120000 : 300000) || !book.key || !book.title) continue;
+      || now - updated > nbaResearchMarketFreshnessMs(market.key) || !book.key || !book.title) continue;
     for (const outcome of market.outcomes ?? []) {
       if (!Number.isInteger(outcome.price) || Math.abs(outcome.price) < 100) continue;
       const player = market.key.startsWith('player_');
@@ -115,16 +122,59 @@ export function nbaResearchMarketCoverage(receipt: NBAResearchReceipt | null, ex
     if (!receipt || !validResearchReceipt(receipt, expected, now) || !receipt.requestedMarkets.includes(id)) return { id, state: 'MISSING' as const, needsRefresh: true };
     const observed = Date.parse(receipt.marketObservedAt?.[id] ?? receipt.observedAt);
     const rows = (receipt.data.bookmakers ?? []).flatMap(book => (book.markets ?? []).filter(market => market.key === id));
-    const freshness = /_q1$/.test(id) ? 120000 : 300000;
-    const hasValidQuote = normalizeNBAResearchReceipt(receipt, expected, { marketIds: [id], sides: ['over', 'under'], ranking: 'BEST' }, now).length > 0;
-    const pricedRows = hasValidQuote ? rows : [];
-    const current = pricedRows.length > 0 && rows.every(row => Number.isFinite(Date.parse(row.last_update ?? ''))
-      && Date.parse(row.last_update!) <= observed && now - Date.parse(row.last_update!) <= freshness);
+    const freshness = nbaResearchMarketFreshnessMs(id);
+    const current = normalizeNBAResearchReceipt(receipt, expected,
+      { marketIds: [id], sides: ['over', 'under'], ranking: 'BEST' }, now).length > 0;
     if (observed > now || !Number.isFinite(observed)) return { id, state: 'STALE' as const, needsRefresh: true };
     if (current && now - observed <= freshness) return { id, state: 'FRESH' as const, needsRefresh: false };
     if (!rows.some(row => (row.outcomes ?? []).some(outcome => Number.isInteger(outcome.price) && Math.abs(outcome.price) >= 100))
       && now - observed <= 60000) return { id, state: 'NOT_POSTED' as const, needsRefresh: false };
     return { id, state: 'STALE' as const, needsRefresh: true };
+  });
+}
+
+export function nbaResearchMarketDeadlineMs(receipt: NBAResearchReceipt, expected: {
+  id: string; tipoff: string; homeTeam: string; awayTeam: string;
+}, marketId: string, now = Date.now()): number | null {
+  const market = nbaResearchMarketCoverage(receipt, expected, [marketId], now)[0];
+  if (!market || market.needsRefresh || market.state !== 'FRESH' && market.state !== 'NOT_POSTED') return null;
+  const observedAt = Date.parse(receipt.marketObservedAt?.[marketId] ?? receipt.observedAt);
+  const freshness = market.state === 'NOT_POSTED' ? 60000 : nbaResearchMarketFreshnessMs(marketId);
+  const deadlines = [observedAt + freshness - 1, Date.parse(receipt.observedAt) + 3600000 - 1];
+  if (market.state === 'FRESH') {
+    const quotes = normalizeNBAResearchReceipt(receipt, expected,
+      { marketIds: [marketId], sides: ['over', 'under'], ranking: 'BEST' }, now);
+    if (!quotes.length) return null;
+    for (const quote of quotes) {
+      deadlines.push(Date.parse(quote.updatedAt) + freshness - 1);
+    }
+  }
+  const deadline = Math.min(...deadlines);
+  return Number.isSafeInteger(deadline) && deadline > now ? deadline : null;
+}
+
+export function expiredNBAResearchMarkets(receipt: NBAResearchReceipt, expected: {
+  id: string; tipoff: string; homeTeam: string; awayTeam: string;
+}, markets: string[], now = Date.now()) {
+  return nbaResearchMarketCoverage(receipt, expected, markets, now).flatMap(market => {
+    if (!market.needsRefresh) return [];
+    const observedAt = Date.parse(receipt.marketObservedAt?.[market.id] ?? receipt.observedAt);
+    if (!Number.isFinite(observedAt) || observedAt > now) return [];
+    const validationAt = Math.max(Date.parse(receipt.observedAt), observedAt);
+    const prior = nbaResearchMarketCoverage(receipt, expected, [market.id], validationAt)[0];
+    if (prior.state !== 'FRESH' && prior.state !== 'NOT_POSTED') return [];
+    const freshness = prior.state === 'NOT_POSTED' ? 60000 : nbaResearchMarketFreshnessMs(market.id);
+    const rows = (receipt.data.bookmakers ?? []).flatMap(book => (book.markets ?? []).filter(row => row.key === market.id));
+    const deadlines = [observedAt + freshness];
+    if (prior.state === 'FRESH') {
+      if (!rows.length) return [];
+      for (const row of rows) {
+        const updatedAt = Date.parse(row.last_update ?? '');
+        if (!Number.isFinite(updatedAt) || updatedAt > observedAt) return [];
+        deadlines.push(updatedAt + freshness);
+      }
+    }
+    return now > Math.min(...deadlines) ? [market.id] : [];
   });
 }
 
@@ -141,4 +191,59 @@ export function mergeNBAResearchReceipts(old: NBAResearchReceipt | null, incomin
     marketObservedAt: { ...Object.fromEntries(old.requestedMarkets.map(id => [id, old.marketObservedAt?.[id] ?? old.observedAt])),
       ...Object.fromEntries(accepted.map(id => [id, incoming.marketObservedAt?.[id] ?? incoming.observedAt])) },
     data: { ...incoming.data, bookmakers: [...books.values()] } };
+}
+
+export interface NBAReceiptPropSource {
+  events: OddsEvent[];
+  propsByEventId: Record<string, NormalizedProp[]>;
+  sourceOrigin: 'LOCALLY_SUPPLIED_RECEIPT';
+}
+
+const NBA_SUPPORTED_MARKETS = new Set([
+  'player_points', 'player_rebounds', 'player_assists', 'player_threes', 'player_blocks', 'player_steals', 'player_turnovers',
+  'player_points_rebounds_assists', 'player_points_rebounds', 'player_points_assists', 'player_rebounds_assists',
+]);
+
+export function nbaResearchReceiptToProps(receipt: NBAResearchReceipt, expected: {
+  id: string; tipoff: string; homeTeam: string; awayTeam: string;
+}, now = Date.now(), filter?: NBAResearchFilter): NormalizedProp[] {
+  const quotes = normalizeNBAResearchReceipt(receipt, expected, filter, now);
+  const selections = new Map<string, NormalizedProp>();
+  const seenSides = new Map<string, string>();
+  for (const quote of quotes) {
+    if (!quote.player || !NBA_SUPPORTED_MARKETS.has(quote.sourceMarket) || !Number.isFinite(quote.line)
+      || Math.abs(quote.odds) < 100 || !['Over', 'Under'].includes(quote.selection)) continue;
+    const metadata = getNBAMarketMetadata(quote.sourceMarket);
+    if (!metadata || metadata.historicalSupport === 'unsupported') continue;
+    const key = JSON.stringify([quote.eventId, quote.player, quote.sourceMarket, quote.line, quote.bookKey]);
+    const sideKey = JSON.stringify([key, quote.selection]);
+    const normalized = JSON.stringify(quote);
+    const previous = seenSides.get(sideKey);
+    if (previous !== undefined) {
+      if (previous !== normalized) throw new Error('NBA_RECEIPT_QUOTE_IDENTITY_AMBIGUOUS');
+      continue;
+    }
+    seenSides.set(sideKey, normalized);
+    let prop = selections.get(key);
+    if (!prop) {
+      prop = { sport: 'nba', player: quote.player, marketKey: metadata.canonicalMarketKey as NormalizedProp['marketKey'],
+        sourceMarketKey: quote.sourceMarket as NormalizedProp['sourceMarketKey'], isAlternate: quote.isAlternate,
+        historicalAnalysisAvailable: metadata.historicalSupport === 'full', marketLabel: metadata.label,
+        line: quote.line!, overOdds: null, underOdds: null, sportsbookKey: quote.bookKey,
+        sportsbookName: quote.book, eventId: quote.eventId, lastUpdate: quote.updatedAt };
+      selections.set(key, prop);
+    } else if (prop.sportsbookName !== quote.book || prop.lastUpdate !== quote.updatedAt) {
+      throw new Error('NBA_RECEIPT_QUOTE_IDENTITY_AMBIGUOUS');
+    }
+    if (quote.selection === 'Over') {
+      if (prop.overOdds !== null) throw new Error('NBA_RECEIPT_QUOTE_IDENTITY_AMBIGUOUS');
+      prop.overOdds = quote.odds;
+    } else {
+      if (prop.underOdds !== null) throw new Error('NBA_RECEIPT_QUOTE_IDENTITY_AMBIGUOUS');
+      prop.underOdds = quote.odds;
+    }
+  }
+  return [...selections.values()].sort((left, right) => left.player.localeCompare(right.player)
+    || left.sourceMarketKey.localeCompare(right.sourceMarketKey) || left.line - right.line
+    || left.sportsbookKey.localeCompare(right.sportsbookKey));
 }

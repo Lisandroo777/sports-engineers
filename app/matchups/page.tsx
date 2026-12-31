@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { AppSidebar } from "../../components/AppSidebar";
 import { NewsAlertsPanel } from "../../components/NewsAlertsPanel";
 import { AddPickButton } from "../../components/AddPickButton";
@@ -124,7 +124,7 @@ function MatchupsPageContent() {
   const [awayTeamRecord, setAwayTeamRecord] = useState<MLBTeamRecord | null>(null);
   const [homeTeamRecord, setHomeTeamRecord] = useState<MLBTeamRecord | null>(null);
   const [realProps, setRealProps] = useState<NormalizedProp[]>([]);
-  const [realPropsLoadedFor, setRealPropsLoadedFor] = useState<string | null>(null);
+  const realPropsLoadedFor = useRef<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<MatchupTab>("Matchup");
   const [isAdvanced, setIsAdvanced] = useState(true);
@@ -134,7 +134,12 @@ function MatchupsPageContent() {
   const [todayLabel, setTodayLabel] = useState("");
 
   useEffect(() => {
-    setTodayLabel(new Date().toLocaleDateString('en-US', { weekday: undefined, month: 'short', day: 'numeric' }));
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setTodayLabel(new Date().toLocaleDateString('en-US', { weekday: undefined, month: 'short', day: 'numeric' }));
+    });
+    return () => { cancelled = true; };
   }, []);
 
   useEffect(() => {
@@ -155,6 +160,10 @@ function MatchupsPageContent() {
   }, []);
 
   function selectGame(id: string) {
+    if (id !== selectedId) {
+      setAwayPitcherStats(null); setHomePitcherStats(null); setAwayTeamRecord(null); setHomeTeamRecord(null);
+      setRealProps([]); realPropsLoadedFor.current = null;
+    }
     setSelectedId(id);
     router.replace(`/matchups?game=${id}`, { scroll: false });
   }
@@ -163,25 +172,23 @@ function MatchupsPageContent() {
 
   useEffect(() => {
     if (!selectedGame) return;
-    setAwayPitcherStats(null); setHomePitcherStats(null); setAwayTeamRecord(null); setHomeTeamRecord(null);
     const awayPitcherId = selectedGame.awayProbableStarter?.id;
     const homePitcherId = selectedGame.homeProbableStarter?.id;
     if (awayPitcherId) fetch(`/api/mlb/pitchers/${awayPitcherId}/season`).then((r) => r.ok ? r.json() : null).then((p) => p && setAwayPitcherStats(p.data)).catch(() => {});
     if (homePitcherId) fetch(`/api/mlb/pitchers/${homePitcherId}/season`).then((r) => r.ok ? r.json() : null).then((p) => p && setHomePitcherStats(p.data)).catch(() => {});
     fetch(`/api/mlb/teams/${selectedGame.awayTeam.id}/record`).then((r) => r.ok ? r.json() : null).then((p) => p && setAwayTeamRecord(p.data)).catch(() => {});
     fetch(`/api/mlb/teams/${selectedGame.homeTeam.id}/record`).then((r) => r.ok ? r.json() : null).then((p) => p && setHomeTeamRecord(p.data)).catch(() => {});
-    setRealProps([]); setRealPropsLoadedFor(null);
   }, [selectedGame]);
 
   // Only requested on-demand (Props tab) to protect the free-tier odds API credit quota.
   useEffect(() => {
-    if (activeTab !== 'Props' || !selectedGame || realPropsLoadedFor === selectedGame.id) return;
-    setRealPropsLoadedFor(selectedGame.id);
+    if (activeTab !== 'Props' || !selectedGame || realPropsLoadedFor.current === selectedGame.id) return;
+    realPropsLoadedFor.current = selectedGame.id;
     fetch(`/api/odds/mlb/game-props?home=${encodeURIComponent(selectedGame.homeTeam.name)}&away=${encodeURIComponent(selectedGame.awayTeam.name)}`)
       .then((r) => r.ok ? r.json() : null)
       .then((p) => setRealProps(p?.data?.props ?? []))
       .catch(() => setRealProps([]));
-  }, [activeTab, selectedGame, realPropsLoadedFor]);
+  }, [activeTab, selectedGame]);
 
   const matchup = useMemo(
     () => selectedGame ? buildLiveMatchupData(selectedGame, awayPitcherStats, homePitcherStats, awayTeamRecord, homeTeamRecord, realProps) : null,

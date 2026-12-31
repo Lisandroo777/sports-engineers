@@ -69,8 +69,13 @@ export default function DashboardPage() {
   const [today, setToday] = useState('');
   const [dateShort, setDateShort] = useState('');
   useEffect(() => {
-    setToday(new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' }));
-    setDateShort(new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' }));
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      setToday(new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' }));
+      setDateShort(new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' }));
+    });
+    return () => { cancelled = true; };
   }, []);
 
   useEffect(() => {

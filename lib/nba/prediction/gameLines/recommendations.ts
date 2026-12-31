@@ -1,3 +1,4 @@
+import { isNBAPublicationEligible, nbaPublicationEligibility } from '../../publication';
 import { classifyPickTier, type PickTierDecision } from '../../../ai/agent/pickTiers';
 import type { ResearchCandidateRecord } from '../../../ai/agent/session';
 import { assessGameMarket } from './markets';
@@ -66,6 +67,11 @@ function directionalEdge(record: GameRecommendation): number | null {
 }
 
 export function classifyGameRecommendation(record: GameRecommendation, now = new Date()): PickTierDecision {
+  const publication = nbaPublicationEligibility('NBA_GAME_LINES_V1');
+  if (!isNBAPublicationEligible(publication)) return {
+    pickTier: 'PASS', tierScore: 0, tierReason: publication.reason,
+    tierRequirementsPassed: [], tierRequirementsFailed: [publication.reason],
+  };
   const update = Date.parse(record.quote.updatedAt);
   const observation = Date.parse(record.quote.observedAt);
   const priceCurrent = record.assessment.status === 'PRICED' && Number.isFinite(update) && Number.isFinite(observation)
@@ -111,7 +117,7 @@ export function buildGameRecommendation(model: GameProjection, quote: GameQuote,
     trueProbability: assessment.conditionalWinProbability == null ? null : assessment.conditionalWinProbability * 100,
     evPercent: assessment.evPercent, availabilityVerified,
     ...(readiness.assessment ? { availability: readiness.assessment } : {}),
-    risks: [...model.risks, 'NBA_GAME_LINES_V1 is UNVALIDATED; no Elite or NUKE qualification is asserted.',
+    risks: [...model.risks, nbaPublicationEligibility('NBA_GAME_LINES_V1').reason,
       ...(readiness.assessment?.blockers ?? []),
       ...(!availabilityVerified ? ['Team availability, starting lineups or material conflicts remain unresolved; not recommendable.'] : [])],
     evidence: model.profiles ? [

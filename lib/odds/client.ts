@@ -1,10 +1,14 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { hasPaidResearchAuthority } from './paidAuthorization';
 import { fetchWithReadRetry } from '../reliability/retry';
 import type { NormalizedProp, OddsEvent, SupportedOddsMarketKey } from './types';
 import { getMarketMetadata, HITTER_MARKETS, PITCHER_MARKETS, ALTERNATE_HITTER_MARKETS, ALTERNATE_PITCHER_MARKETS } from './types';
 import { getNFLMarketMetadata } from '../nfl/oddsTypes';
 import { getNBAMarketMetadata } from '../nba/oddsTypes';
 import { NBA_VERIFIED_RESEARCH_MARKETS } from '../nba/prediction/researchReceipt';
+import { assertV1AcquisitionConsistencyProven } from '../nba/prediction/v1AcquisitionConsistencyGate';
+import { isExactPreviewPointsRequest } from '../nba/prediction/previewPointsScope';
+import { isAuthorizedPreviewNBAPropsRequest } from '../nba/prediction/previewPropsAuthority';
 import { readPersistentCache, readStalePersistentCache, writePersistentCache, writeCreditStatus, readCreditStatus } from './persistentCache';
 import { getOddsBudgetStatus, OddsBudgetGuardError } from './budget';
 import {
@@ -48,10 +52,17 @@ export function withCachedOddsOnly<T>(operation: () => Promise<T>): Promise<T> {
   return cachedOddsOnly.run(true, operation);
 }
 
+export function assertNotCacheOnlyOddsRequest(): void {
+  if (cachedOddsOnly.getStore() === true) {
+    throw new OddsRefreshNotAuthorizedError('Paid refresh disabled: cache-only request.');
+  }
+}
+
 export function isPaidRefreshAllowed(sport?: 'nba'): boolean {
-  if (cachedOddsOnly.getStore() === true) return false;
-  if (sport === 'nba' && process.env.NBA_ODDS_AUTO_REFRESH !== 'true') return false;
-  return oneRunPaidRefreshAuthorization.getStore() != null || process.env.ODDS_ALLOW_PAID_REFRESH === 'true';
+  if (cachedOddsOnly.getStore() === true || !hasPaidResearchAuthority()) return false;
+  const approval = oneRunPaidRefreshAuthorization.getStore();
+  if (approval?.active) return sport == null || approval.sport == null || approval.sport === sport;
+  return false;
 }
 
 export function getRemainingOddsSearchCredits(): number {
@@ -69,8 +80,18 @@ interface PaidRequestAuthorization {
   allowedRequestKeys?: readonly string[];
   automatic?: boolean;
   sport?: 'nba';
+  nbaFullSlate?: boolean;
 }
 const oneRunPaidRefreshAuthorization = new AsyncLocalStorage<PaidRequestAuthorization>();
+
+// Cache reads and the separately classified free events fetch remain available.
+// Bounded operations are always treated as paid, even if passed an events path.
+// This is a dispatch barrier, not a cross-writer publication fence.
+function assertNBAPaidDispatchConsistency(url: URL): void {
+  if (/^\/v4\/sports\/basketball_nba(?:_|\/|$)/.test(url.pathname)) {
+    assertV1AcquisitionConsistencyProven();
+  }
+}
 
 /**
  * Scopes a cache-bypassing refresh to one awaited operation. Normal refreshes remain automatic and
@@ -78,6 +99,7 @@ const oneRunPaidRefreshAuthorization = new AsyncLocalStorage<PaidRequestAuthoriz
  */
 export function withOneRunPaidRefresh<T>(operation: () => Promise<T>, options: {
   forceFresh?: boolean; maxRequests?: number; maxCredits?: number; allowedRequestKeys?: readonly string[]; automatic?: boolean; sport?: 'nba';
+  nbaFullSlate?: boolean;
 } = {}): Promise<T> {
   const existing = oneRunPaidRefreshAuthorization.getStore();
   if (existing) {
@@ -86,18 +108,21 @@ export function withOneRunPaidRefresh<T>(operation: () => Promise<T>, options: {
   }
   const maxRequests = options.maxRequests ?? 1;
   const maxCredits = options.maxCredits ?? 7;
-  if (!Number.isInteger(maxRequests) || maxRequests < 1 || maxRequests > 50 || !Number.isInteger(maxCredits) || maxCredits < 1 || maxCredits > (options.sport === 'nba' ? 70 : 50)) {
+  const maxAllowedCredits = options.sport === 'nba' ? options.nbaFullSlate === true ? 300 : 70 : 50;
+  if (!Number.isInteger(maxRequests) || maxRequests < 1 || maxRequests > 50 || !Number.isInteger(maxCredits) || maxCredits < 1 || maxCredits > maxAllowedCredits) {
     throw new OddsRefreshNotAuthorizedError('Explicit positive paid request and credit limits required.');
   }
   const approval: PaidRequestAuthorization = { active: true, forceFresh: options.forceFresh === true, maxRequests,
-    maxCredits: Math.min(maxCredits, getOddsRefreshLimits(options.sport).perSearchCredits),
-    requestsReserved: 0, creditsReserved: 0, allowedRequestKeys: options.allowedRequestKeys, automatic: true, sport: options.sport };
+    maxCredits: Math.min(maxCredits, options.sport === 'nba' && options.nbaFullSlate === true
+      ? 300 : getOddsRefreshLimits(options.sport).perSearchCredits),
+    requestsReserved: 0, creditsReserved: 0, allowedRequestKeys: options.allowedRequestKeys, automatic: true,
+    sport: options.sport, nbaFullSlate: options.nbaFullSlate === true };
   return oneRunPaidRefreshAuthorization.run(approval, async () => {
     try { return await operation(); } finally { approval.active = false; }
   });
 }
 
-function estimatedPaidCredits(path: string, params: Record<string, string>): number {
+export function estimatedPaidCredits(path: string, params: Record<string, string>): number {
   if (/^\/sports\/[^/]+\/events\/[^/]+\/markets$/.test(path)) return 1;
   if (!/^\/sports\/[^/]+\/(?:events\/[^/]+\/)?odds$/.test(path)) {
     throw new OddsRefreshNotAuthorizedError('This paid endpoint has no approved bounded cost estimator.');
@@ -115,6 +140,7 @@ function estimatedPaidCredits(path: string, params: Record<string, string>): num
  */
 export function withAutomaticOddsRefresh<T>(operation: () => Promise<T>, sport?: 'nba'): Promise<T> {
   if (cachedOddsOnly.getStore() === true) return operation();
+  if (!hasPaidResearchAuthority()) return operation();
   if (!isAutomaticOddsRefreshEnabled(sport)) return operation();
   const limits = getOddsRefreshLimits(sport);
   return withOneRunPaidRefresh(operation, { automatic: true,
@@ -124,6 +150,24 @@ export function withAutomaticOddsRefresh<T>(operation: () => Promise<T>, sport?:
 function reservePaidRequest(path: string, params: Record<string, string>, key: string): number {
   if (cachedOddsOnly.getStore() === true) throw new OddsRefreshNotAuthorizedError('Paid refresh disabled: cache-only request.');
   const approval = oneRunPaidRefreshAuthorization.getStore();
+  if (process.env.VERCEL_ENV === 'preview' && !isExactPreviewPointsRequest(path, params, approval)
+    && !(approval?.sport === 'nba' && approval.nbaFullSlate === true && approval.allowedRequestKeys?.includes(key)
+      && isAuthorizedPreviewNBAPropsRequest(path, params))) {
+    throw new OddsRefreshNotAuthorizedError('Preview permits only an exact approved NBA research request.');
+  }
+  const isNBAPath = /^\/sports\/basketball_nba(?:\/|$)/.test(path);
+  if (isNBAPath) {
+    if (process.env.NBA_ODDS_AUTO_REFRESH !== 'true' && !(approval?.active && approval.sport === 'nba')) {
+      throw new OddsRefreshNotAuthorizedError('Paid refresh disabled: NBA-specific activation is required.');
+    }
+    const canaryEventId = process.env.NBA_ODDS_CANARY_EVENT_ID?.trim();
+    if (canaryEventId) {
+      const eventRequest = path.match(/^\/sports\/basketball_nba\/events\/([a-f0-9]{32})\/(?:odds|markets)$/);
+      if (!/^[a-f0-9]{32}$/.test(canaryEventId) || !eventRequest || eventRequest[1] !== canaryEventId) {
+        throw new OddsRefreshNotAuthorizedError('NBA canary permits paid requests for its configured event only.');
+      }
+    }
+  }
   if (!approval?.active || !isPaidRefreshAllowed(approval.sport)) throw new OddsRefreshNotAuthorizedError('Paid refresh disabled: an active explicit bounded request scope is required.');
   const credits = estimatedPaidCredits(path, params);
   if (approval.sport === 'nba' && !/^\/sports\/basketball_nba\/(?:events(?:\/[^/]+\/(?:odds|markets))?|odds)$/.test(path)) {
@@ -142,10 +186,16 @@ function reservePaidRequest(path: string, params: Record<string, string>, key: s
   return credits;
 }
 
-async function reserveAutomaticDailyCredits(credits: number): Promise<DailyReservation | null> {
+async function reserveAutomaticDailyCredits(credits: number, path: string): Promise<DailyReservation | null> {
   // Free requests (credits 0) never touch the paid ledger, even inside an automatic scope.
   if (credits === 0 || !oneRunPaidRefreshAuthorization.getStore()?.automatic) return null;
-  return asBudgetGuard(() => reserveDailyCredits(credits, new Date(), oneRunPaidRefreshAuthorization.getStore()?.sport));
+  const approval = oneRunPaidRefreshAuthorization.getStore();
+  const isNBAPath = /^\/sports\/basketball_nba(?:\/|$)/.test(path);
+  const canaryEventId = isNBAPath ? process.env.NBA_ODDS_CANARY_EVENT_ID?.trim() : undefined;
+  const requestSport = approval?.sport ?? (isNBAPath ? 'nba' : undefined);
+  const eventId = isNBAPath ? path.match(/^\/sports\/basketball_nba\/events\/([a-f0-9]{32})\/(?:odds|markets)$/)?.[1] : undefined;
+  return asBudgetGuard(() => reserveDailyCredits(credits, new Date(), requestSport, canaryEventId,
+    approval?.nbaFullSlate === true, undefined, eventId));
 }
 
 async function asBudgetGuard<T>(operation: () => Promise<T>): Promise<T> {
@@ -162,13 +212,16 @@ async function asBudgetGuard<T>(operation: () => Promise<T>): Promise<T> {
 }
 
 export async function withBoundedOddsRequest<T>(path: string, params: Record<string, string>, operation: () => Promise<{
-  data: T; credits: string | null; remaining: string | null;
+  data: T; credits: string | null; remaining: string | null; retainLock?: boolean;
 }>, cache?: { read: () => Promise<T | null>; waitForShared?: boolean }): Promise<T> {
   const url = new URL(`${BASE_URL}${path}`);
   Object.entries(params).forEach(([name, value]) => { if (name !== 'apiKey') url.searchParams.set(name, value); });
   const requestKey = url.toString();
   const hit = await cache?.read();
   if (hit != null) return hit;
+  if (cachedOddsOnly.getStore() === true) throw new OddsRefreshNotAuthorizedError('Paid refresh disabled: cache-only request.');
+  assertNBAPaidDispatchConsistency(url);
+  if (!hasPaidResearchAuthority()) throw new OddsRefreshNotAuthorizedError('Paid refresh disabled: verified caller authority required.');
   const owner = await asBudgetGuard(() => acquireRefreshLock(requestKey));
   if (!owner) {
     if (cache?.waitForShared) {
@@ -185,13 +238,14 @@ export async function withBoundedOddsRequest<T>(path: string, params: Record<str
   let providerResponded = false;
   let declinedWithoutSpend = false;
   let operationStarted = false;
+  let retainLock = false;
   try {
     const shared = await cache?.read();
     if (shared != null) return shared;
     const credits = reservePaidRequest(path, params, requestKey);
-    const budget = await getOddsBudgetStatus();
+    const budget = await checkedOddsBudget(path);
     if (budget.belowReserve || (budget.remaining != null && budget.remaining - credits < budget.minReserve)) throw new OddsBudgetGuardError();
-    try { reservation = await reserveAutomaticDailyCredits(credits); }
+    try { reservation = await reserveAutomaticDailyCredits(credits, path); }
     catch (error) {
       declinedWithoutSpend = error instanceof OddsBudgetGuardError && error.cause instanceof AutoRefreshLedgerError
         && error.cause.reason !== 'STORAGE_UNAVAILABLE';
@@ -200,13 +254,14 @@ export async function withBoundedOddsRequest<T>(path: string, params: Record<str
     operationStarted = true;
     const result = await operation();
     providerResponded = true;
+    retainLock = result.retainLock === true;
     actualCost = result.credits != null && /^\d+$/.test(result.credits) && Number.isSafeInteger(Number(result.credits))
       ? Number(result.credits) : null;
     await asBudgetGuard(() => recordProviderRemaining(result.remaining));
     return result.data;
   } finally {
     try { if (reservation) await settleDailyCredits(reservation, actualCost); }
-    finally { if (providerResponded || declinedWithoutSpend || !operationStarted) await releaseRefreshLock(requestKey, owner); }
+    finally { if (!retainLock && (providerResponded || declinedWithoutSpend || !operationStarted)) await releaseRefreshLock(requestKey, owner); }
   }
 }
 
@@ -318,13 +373,12 @@ function isFreePath(path: string) {
 const cache = new Map<string, { expires: number; data: unknown }>();
 const inFlight = new Map<string, Promise<unknown>>();
 
-async function oddsFetch<T>(path: string, params: Record<string, string>, cacheTtlMs = DEFAULT_CACHE_TTL_MS): Promise<T> {
-  const apiKey = getApiKey();
+async function oddsFetch<T>(path: string, params: Record<string, string>, cacheTtlMs = DEFAULT_CACHE_TTL_MS,
+  beforePaidDispatch?: () => Promise<void>): Promise<T> {
   const url = new URL(`${BASE_URL}${path}`);
   Object.entries(params).forEach(([key, value]) => url.searchParams.set(key, value));
   const cacheKey = url.toString();
-  url.searchParams.set('apiKey', apiKey);
-  const forcePaidRefresh = cachedOddsOnly.getStore() !== true
+  const forcePaidRefresh = cachedOddsOnly.getStore() !== true && hasPaidResearchAuthority()
     && oneRunPaidRefreshAuthorization.getStore()?.forceFresh === true && !isFreePath(path);
 
   const memoryHit = cache.get(cacheKey);
@@ -349,14 +403,16 @@ async function oddsFetch<T>(path: string, params: Record<string, string>, cacheT
     throw new OddsRefreshNotAuthorizedError('Paid refresh disabled: cache-only request.');
   }
 
+  if (!isFreePath(path)) assertNBAPaidDispatchConsistency(url);
   const pending = inFlight.get(cacheKey);
   if (pending) return pending as Promise<T>;
 
+  url.searchParams.set('apiKey', getApiKey());
   if (!isFreePath(path)) {
-    if (!oneRunPaidRefreshAuthorization.getStore()) {
+    if (!hasPaidResearchAuthority() || !oneRunPaidRefreshAuthorization.getStore()?.active) {
       throw new OddsRefreshNotAuthorizedError('Paid refresh disabled: normal searches may use fresh cache only.');
     }
-    const budget = await getOddsBudgetStatus();
+    const budget = await checkedOddsBudget(path);
     if (budget.belowReserve) {
       throw new OddsBudgetGuardError(
         `Blocked: ${budget.remaining} credits remaining is below the configured reserve of ${budget.minReserve} (ODDS_MIN_CREDIT_RESERVE). No cached data was available for this request.`,
@@ -385,8 +441,12 @@ async function oddsFetch<T>(path: string, params: Record<string, string>, cacheT
         const shared = await readPersistentCache<T>(cacheKey);
         if (shared) { cachedSuccessfully = true; return shared.data; }
       }
+      if (!isFreePath(path) && beforePaidDispatch) {
+        try { await beforePaidDispatch(); }
+        catch (error) { declinedWithoutSpend = true; throw error; }
+      }
       try {
-        reservation = await reserveAutomaticDailyCredits(reservedCredits);
+        reservation = await reserveAutomaticDailyCredits(reservedCredits, path);
       } catch (error) {
         declinedWithoutSpend = error instanceof OddsBudgetGuardError && error.cause instanceof AutoRefreshLedgerError
           && error.cause.reason !== 'STORAGE_UNAVAILABLE';
@@ -468,6 +528,51 @@ export async function getOddsEventsForSport(sport: string): Promise<OddsEvent[]>
     {},
   );
   return data.map((event) => ({ id: event.id, commenceTime: event.commence_time, homeTeam: event.home_team, awayTeam: event.away_team }));
+}
+
+export async function refreshOddsProviderBalance(sport = 'basketball_nba') {
+  if (!/^[a-z0-9_]+$/.test(sport)) throw new OddsApiUnavailableError('Invalid balance refresh sport.');
+  const url = new URL(`${BASE_URL}/sports/${sport}/events`);
+  url.searchParams.set('apiKey', getApiKey());
+  const response = await fetchWithReadRetry(url, { headers: { accept: 'application/json' }, redirect: 'error' });
+  const path = `/sports/${sport}/events`;
+  const lastCost = response.headers.get('x-requests-last');
+  const used = response.headers.get('x-requests-used');
+  const remaining = response.headers.get('x-requests-remaining');
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new OddsApiUnavailableError(`Odds API balance refresh failed (${response.status}).`);
+  }
+  if (lastCost !== '0' || remaining == null || !/^\d+$/.test(remaining)) {
+    await response.body?.cancel();
+    throw new OddsApiUnavailableError('Odds API free events response did not confirm a zero-credit balance observation.');
+  }
+  await response.body?.cancel();
+  const updatedAt = Date.now();
+  await recordProviderRemaining(remaining);
+  await writeCreditStatus({ lastCost, used, remaining, path, updatedAt });
+  return { lastCost, used, remaining, path, updatedAt };
+}
+
+let balanceRefreshInFlight: Promise<unknown> | null = null;
+async function ensureFreshProviderBalance(path: string) {
+  const status = await readCreditStatus();
+  if (status && Number.isSafeInteger(status.updatedAt) && Date.now() >= status.updatedAt && Date.now() - status.updatedAt <= 300_000
+    && status.remaining != null && /^\d+$/.test(status.remaining)) return false;
+  if (!balanceRefreshInFlight) {
+    const sport = path.match(/^\/sports\/([a-z0-9_]+)/)?.[1] ?? 'basketball_nba';
+    balanceRefreshInFlight = refreshOddsProviderBalance(sport).finally(() => { balanceRefreshInFlight = null; });
+  }
+  await balanceRefreshInFlight;
+  return true;
+}
+
+// Durable budget read first: a storage outage fails closed before any network call, even a free one.
+// Only NBA research renews a stale balance implicitly; other sports require an explicit free events read.
+async function checkedOddsBudget(path: string) {
+  const budget = await getOddsBudgetStatus();
+  if (!/^\/sports\/basketball_nba(?:\/|$)/.test(path)) return budget;
+  return await ensureFreshProviderBalance(path) ? getOddsBudgetStatus() : budget;
 }
 
 export const APPROVED_NBA_ACTIVATION_MARKETS = 'player_points,player_rebounds,player_assists,h2h,spreads,totals,team_totals';
@@ -581,13 +686,14 @@ function normalizeEventOdds(payload: RawEventOdds, sport: string = SPORT): Norma
   return props;
 }
 
-export async function getEventPlayerProps(eventId: string, markets: SupportedOddsMarketKey[], cacheTtlMs?: number, sport: string = SPORT): Promise<NormalizedProp[]> {
+export async function getEventPlayerProps(eventId: string, markets: SupportedOddsMarketKey[], cacheTtlMs?: number, sport: string = SPORT,
+  beforePaidDispatch?: () => Promise<void>): Promise<NormalizedProp[]> {
   if (markets.length === 0) return [];
   const data = await oddsFetch<RawEventOdds>(`/sports/${sport}/events/${eventId}/odds`, {
     regions: 'us',
     markets: markets.join(','),
     oddsFormat: 'american',
-  }, cacheTtlMs);
+  }, cacheTtlMs, beforePaidDispatch);
   return normalizeEventOdds(data, sport);
 }
 
@@ -617,11 +723,11 @@ export async function getMLBGameMarketOdds(eventId: string, markets: readonly st
  * themselves — otherwise this cheap gate expires before the priced data it guards, and a blocked
  * refresh here would strand still-fresh cached odds.
  */
-export async function getEventMarkets(eventId: string, sport: string = SPORT): Promise<Record<string, string[]>> {
+export async function getEventMarkets(eventId: string, sport: string = SPORT, beforePaidDispatch?: () => Promise<void>): Promise<Record<string, string[]>> {
   const data = await oddsFetch<{ bookmakers?: Array<{ key: string; title: string; markets?: Array<{ key: string }> }> }>(
     `/sports/${sport}/events/${eventId}/markets`,
     { regions: 'us' },
-    MARKET_DISCOVERY_CACHE_TTL_MS,
+    MARKET_DISCOVERY_CACHE_TTL_MS, beforePaidDispatch,
   );
   const result: Record<string, string[]> = {};
   for (const bookmaker of data.bookmakers ?? []) {
@@ -668,11 +774,12 @@ const PROP_MARKET_PREFIXES: Record<string, string[]> = {
   basketball_nba: ['player_'],
 };
 
-export async function getDiscoveredEventPlayerProps(eventId: string, cacheTtlMs?: number, sport: string = SPORT, fallbackMarkets: string[] = FALLBACK_PROP_MARKETS): Promise<NormalizedProp[]> {
+export async function getDiscoveredEventPlayerProps(eventId: string, cacheTtlMs?: number, sport: string = SPORT,
+  fallbackMarkets: string[] = FALLBACK_PROP_MARKETS, beforePaidDispatch?: () => Promise<void>): Promise<NormalizedProp[]> {
   const prefixes = PROP_MARKET_PREFIXES[sport] ?? ['player_'];
   let marketKeys: string[];
   try {
-    const byBook = await getEventMarkets(eventId, sport);
+    const byBook = await getEventMarkets(eventId, sport, beforePaidDispatch);
     marketKeys = [...new Set(Object.values(byBook).flat().filter((key) => prefixes.some((p) => key.startsWith(p))))];
   } catch (error) {
     if (!(error instanceof OddsBudgetGuardError) && !(error instanceof OddsRefreshNotAuthorizedError)) throw error;
@@ -682,5 +789,6 @@ export async function getDiscoveredEventPlayerProps(eventId: string, cacheTtlMs?
     marketKeys = fallbackMarkets;
   }
   if (marketKeys.length === 0) return [];
-  return getEventPlayerProps(eventId, marketKeys, cacheTtlMs, sport);
+  if (sport === 'basketball_nba') marketKeys = marketKeys.filter(market => NBA_VERIFIED_RESEARCH_MARKETS.includes(market));
+  return getEventPlayerProps(eventId, marketKeys, cacheTtlMs, sport, beforePaidDispatch);
 }

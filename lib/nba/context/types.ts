@@ -7,7 +7,7 @@ export type JsonValue = string | number | boolean | null | JsonValue[] | { [key:
 
 export interface SourceReference {
   id: string;
-  provider: 'ESPN';
+  provider: 'ESPN' | 'NBA';
   url: string;
   recordId: string | null;
   publishedAt: string | null;
@@ -77,7 +77,7 @@ export interface TeamObservation {
 
 export interface PlayObservation {
   id: string;
-  sequence: number;
+  sequence: number | null;
   period: number | null;
   secondsRemaining: number | null;
   wallclock: string | null;
@@ -118,6 +118,7 @@ export interface InjuryObservation {
   rawStatus: string;
   comment: string | null;
   source: SourceReference;
+  identitySource?: SourceReference;
 }
 
 export interface NewsObservation {

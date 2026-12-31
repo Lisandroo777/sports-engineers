@@ -4,6 +4,16 @@ export interface ReadRetryOptions {
   delay?: (milliseconds: number) => Promise<void>;
 }
 
+export async function retryTimedOutRead<T>(operation: () => Promise<T>): Promise<T> {
+  try {
+    return await operation();
+  } catch (error) {
+    if (!(error instanceof Error) || error.name !== 'AbortError'
+      || (error as NodeJS.ErrnoException).code !== 'ABORT_ERR') throw error;
+    return operation();
+  }
+}
+
 export async function fetchWithReadRetry(url: string | URL, init: RequestInit = {}, options: ReadRetryOptions = {}): Promise<Response> {
   const attempts = Math.max(1, Math.min(3, options.attempts ?? 3));
   const delay = options.delay ?? (milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)));

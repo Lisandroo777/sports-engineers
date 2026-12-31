@@ -1,0 +1,11 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "daemons": {
+    "deepside-research-worker": {
+      "root": ".",
+      "entrypoint": "deploy/deepside2-worker/Dockerfile",
+      "instances": { "iad1": 1 },
+      "resources": { "requests": { "memory": "2Gi" } }
+    }
+  }
+}

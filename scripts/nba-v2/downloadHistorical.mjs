@@ -1,9 +1,9 @@
 // NBA V2 historical odds downloader for The Odds API. Dry run by default (no paid calls).
-// Paid run requires an explicit approved credit ceiling:
-//   node --env-file=<env> scripts/nba-v2/downloadHistorical.mjs --season 2026 --execute --approved-credits 4854
+// Paid execution is retired because its separate local ledger cannot authorize spending.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SEASONS, sameTeam, windowGames } from './espnWindow.mjs';
+import { inspectSnapshotCutoff } from './snapshotCutoff.mjs';
 
 const args = process.argv.slice(2);
 const arg = name => { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : undefined; };
@@ -20,6 +20,7 @@ const ledgerPath = join(outDir, 'ledger.json');
 
 const config = SEASONS[season];
 if (!config) throw new Error(`Unsupported season ${season}`);
+if (execute) throw new Error('LEGACY_HISTORICAL_PAID_CAPTURE_RETIRED');
 const games = (await windowGames(season)).slice(0, maxGames);
 const byDate = new Map();
 for (const game of games) byDate.set(game.tipoff.slice(0, 10), [...(byDate.get(game.tipoff.slice(0, 10)) ?? []), game]);
@@ -72,8 +73,10 @@ for (const [date, dayGames] of byDate) {
     if (!event) { ledger.unmatched.push({ espnId: game.espnId, date, teams: game.teams }); save(); continue; }
     const snapshotDate = new Date(tipoff - LEAD_MS).toISOString().replace('.000', '');
     const odds = await paid(`/events/${event.id}/odds`, { date: snapshotDate, regions: 'us', markets: MARKETS.join(','), oddsFormat: 'american' }, 10 * MARKETS.length);
-    if (Date.parse(odds.timestamp) > tipoff - LEAD_MS) throw new Error(`Snapshot ${odds.timestamp} is after the pregame cutoff for ${event.id}; stopping.`);
-    writeFileSync(join(outDir, `espn-${game.espnId}.json`), `${JSON.stringify({ espnId: game.espnId, ...odds }, null, 1)}\n`);
+    const receipt = { espnId: game.espnId, ...odds };
+    const cutoff = inspectSnapshotCutoff(receipt, MARKETS, snapshotDate, LEAD_MS);
+    if (!cutoff.valid) throw new Error(`Historical snapshot rejected for ${event.id}: ${cutoff.violations.join(', ')}; stopping before save.`);
+    writeFileSync(join(outDir, `espn-${game.espnId}.json`), `${JSON.stringify(receipt, null, 1)}\n`);
   }
 }
 console.log(JSON.stringify({ season: config.label, spentThisRun, creditsSpentTotal: ledger.creditsSpent, unmatched: ledger.unmatched.length }, null, 1));

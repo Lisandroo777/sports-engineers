@@ -9,6 +9,7 @@ const undocumented = new Set(['field_goals_attempted', 'three_pointers_attempted
 const markets = NBA_RESEARCH_MARKETS.filter(entry => !undocumented.has(entry.id));
 const execute = process.argv.includes('--execute-approved-63');
 if (markets.length !== 31) throw new Error('Expected exactly 31 documented contracts.');
+if (execute) throw new Error('LEGACY_MARKET_VERIFICATION_PAID_CAPTURE_RETIRED');
 if (!execute) {
   console.log(JSON.stringify({ dryRun: true, networkRequests: 0, markets: markets.map(entry => entry.id),
     regions: 'us,us2', maxCredits: 63, requests: ['events (0)', 'event markets (1)', 'event odds (up to 62)'] }, null, 2));

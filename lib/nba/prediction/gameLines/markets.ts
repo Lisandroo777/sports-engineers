@@ -19,11 +19,20 @@ export function assessGameMarket(model: GameProjection, quote: GameQuote | null,
     modelVersion: GAME_MODEL_VERSION, validationStatus: 'UNVALIDATED' };
   if (!quote) return { ...empty, status: 'UNSUPPORTED_QUOTE', reason: 'Actual timestamped game-line quote unavailable' };
   if (model.status !== 'AVAILABLE' || !model.scenarios.length) return { ...empty, reason: `Game projection ${model.status}` };
+  const scenarioMass = model.scenarios.reduce((sum, scenario) => sum + scenario.weight, 0);
+  if (!Number.isFinite(scenarioMass) || scenarioMass <= 0 || model.scenarios.some(scenario =>
+    !Number.isInteger(scenario.homeScore) || scenario.homeScore < 0
+    || !Number.isInteger(scenario.awayScore) || scenario.awayScore < 0
+    || !Number.isFinite(scenario.weight) || scenario.weight < 0)) {
+    return { ...empty, reason: 'Invalid score scenario distribution' };
+  }
   if (quote.provider !== 'THE_ODDS_API' || quote.period !== 'FULL_GAME' || !validAmericanPrice(quote.americanOdds)
     || !['MONEYLINE', 'SPREAD', 'TOTAL', 'TEAM_TOTAL'].includes(quote.market)
     || (['MONEYLINE', 'SPREAD'].includes(quote.market) ? !['HOME', 'AWAY'].includes(quote.selection) : !['OVER', 'UNDER'].includes(quote.selection))
     || quote.market === 'MONEYLINE' && quote.line !== null
     || quote.market !== 'MONEYLINE' && (quote.line == null || !Number.isFinite(quote.line) || !Number.isInteger(quote.line * 2))
+    || ['TOTAL', 'TEAM_TOTAL'].includes(quote.market) && quote.line != null && quote.line < 0
+    || ['MONEYLINE', 'SPREAD'].includes(quote.market) && quote.team != null && quote.team !== quote.selection
     || quote.market === 'TEAM_TOTAL' && !['HOME', 'AWAY'].includes(quote.team ?? '')) return { ...empty, status: 'UNSUPPORTED_QUOTE', reason: 'Unsupported market, period, side, line or price' };
   if (binding.sourceGameId !== model.gameId || binding.eventId !== quote.eventId || binding.homeTeam !== quote.homeTeam
     || binding.awayTeam !== quote.awayTeam || !(Math.abs(Date.parse(quote.commenceTime) - Date.parse(model.startsAt)) <= 15 * 60000)) return { ...empty, status: 'IDENTITY_MISMATCH', reason: 'Game, event, side identity or scheduled tipoff mismatch' };

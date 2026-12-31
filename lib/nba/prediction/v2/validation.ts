@@ -1,19 +1,20 @@
 import { NBA_V2_MODEL_VERSION } from './earlySeason';
 
-// Mirrors reports/nba-v2/validation.json; publishable stays false until EV is validated against real historical prices.
+// The historical report's aggregate gate is not prospective model validation.
 export const NBA_V2_VALIDATION = Object.freeze({
   modelVersion: NBA_V2_MODEL_VERSION,
   report: 'reports/nba-v2/validation.json',
-  calibrationPassed: true,
-  heldOutPredictions: 4509,
-  heldOutExpectedCalibrationError: 0.0225,
-  heldOutBrier: 0.2364,
-  priorOnlyBaselineBrier: 0.247,
+  calibrationPassed: false,
+  historicalCalibrationGatePassed: true,
+  heldOutPredictions: 4596,
+  heldOutExpectedCalibrationError: 0.022877057904118696,
+  heldOutBrier: 0.23613760870342346,
+  priorOnlyBaselineBrier: 0.24682009650433345,
   leakageViolations: 0,
   evValidated: false,
   publishable: false,
   reasons: Object.freeze([
-    'NBA V2 early-season probability calibration passed on held-out 2025-26 players (ECE 0.0225, Brier 0.236 vs 0.247 prior-only).',
+    'A retrospective held-out-player reference-line analysis passed its aggregate calibration gate (ECE 0.0229, Brier 0.2361 vs 0.2468 prior-only). This is not prospective model calibration or independent publication validation.',
     'NBA V2 EV is not validated: no historical sportsbook prices are available, so V2 cannot publish picks.',
   ]),
 });

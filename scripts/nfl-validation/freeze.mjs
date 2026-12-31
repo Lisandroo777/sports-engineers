@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { approvedNBAResearchParentSources } from '../nba-approved-integrity.mjs';
 
 export const MODEL_VERSION = 'NFL_MODEL_V1';
 export const HARDENED_MODEL_VERSION = 'NFL_MODEL_V1_1_HARDENED';
@@ -35,6 +36,33 @@ export const NBA_INTEGRATION_ALLOWED_DELTAS = [
 ];
 const INHERITED_COMMUNICATION_DELTAS = ['lib/ai/agent/runner.ts', 'lib/ai/agent/session.ts'];
 const hash = (content) => createHash('sha256').update(content).digest('hex');
+export const NBA_CREDIT_SAFETY_VERSION = 'NBA_CREDIT_SAFETY_V1';
+export const NBA_CREDIT_SAFETY_PARENT = '813a394a3b10dc3d0d78215b66b94903a20dce14';
+const NBA_CREDIT_SAFETY_LEGACY_PARENTS = Object.freeze({
+  'lib/odds/client.ts': '646ee3ac690acb6e99794633db3f8882be54263c',
+  'lib/odds/autoRefreshLedger.ts': '646ee3ac690acb6e99794633db3f8882be54263c',
+  'lib/finder/nbaEngine.ts': NBA_CREDIT_SAFETY_PARENT,
+});
+export const NBA_CREDIT_SAFETY_SOURCE_HASHES = Object.freeze(Object.fromEntries(Object.entries({
+  'lib/odds/client.ts': '3af0288fdadbcfa38ce0b954669cfd0fbec857190f1afc9257b2df8d88d7a4ff',
+  'lib/odds/autoRefreshLedger.ts': '4822f6b7d50bffec048a3fa8c296331cc09021a15c7c0edde4badbaa2010d755',
+  'lib/finder/nbaEngine.ts': '9fa183c6bacedc479f278f1ec1dd5fcd13c5cff8e680eb07e58f71afa1d7a4fb',
+  'app/api/finder/nba/deep-search/route.ts': 'f0676ebdfe5f7762e27d57a1cb521f70870be237dd813f830beeaace6ccc1136',
+  'app/api/finder/mlb/deep-search/route.ts': '80b8b1bb301691ddd4f7f8400b25e4119baaf633f4a52663baade8dfab4842d6',
+  'app/api/finder/nfl/deep-search/route.ts': '29fe956af672ef9d84958ccbf7234a36774a4d7eaa666ad303ec6ec2bdad13c0',
+  'app/api/odds/cache/status/route.ts': 'ed06dc17835e56ab47940a500db7fec1864263bab857bd4d602e1bdeb51d09d7',
+}).map(([path, integrated]) => [path, Object.freeze({ integrated })])));
+export function assertApprovedNBACreditSafetySources(current, version = NBA_CREDIT_SAFETY_VERSION) {
+  if (version !== NBA_CREDIT_SAFETY_VERSION) throw new Error('NBA credit-safety version mismatch');
+  for (const [path, approval] of Object.entries(NBA_CREDIT_SAFETY_SOURCE_HASHES)) {
+    if (typeof current[path] !== 'string' || hash(current[path]) !== approval.integrated) {
+      throw new Error(`NBA credit-safety source mismatch: ${path}`);
+    }
+  }
+  if (Object.keys(current).length !== Object.keys(NBA_CREDIT_SAFETY_SOURCE_HASHES).length) {
+    throw new Error('NBA credit-safety source inventory mismatch');
+  }
+}
 export const NFL_NBA_EVIDENCE_BASELINE = '0aa685fcae371a827b1287ea8e1be42d40f03e2c';
 export const NFL_NBA_EVIDENCE_HASHES = Object.freeze(Object.fromEntries(Object.entries({
   'lib/odds/client.ts': { baseline: 'c3599291d23323c1ce49b93ad7bce55c3528d959b1c7abd309b4fbe68daa388b', integrated: '1c1fa108bfd062b022abcc37f6876fb01af762d7c45da0d15e1deec81b1f0dc7', archived: '599398c78d3a6eb3d26222c9bb89bbf8fee869a1cf4ad5d9050e50dd7457143e' },
@@ -108,6 +136,10 @@ export function reviewedExecutionParentSources(current, archive, baselineHEAD = 
 
 export function readInheritedProtectionSource(path, content) {
   const key = relative(ROOT, resolve(path)).replaceAll('\\', '/');
+  if (Object.hasOwn(NBA_CREDIT_SAFETY_SOURCE_HASHES, key)) {
+    if (hash(content) !== NBA_CREDIT_SAFETY_SOURCE_HASHES[key].integrated) throw new Error(`NBA credit-safety source mismatch: ${key}`);
+    return content;
+  }
   if (!Object.hasOwn(NFL_NBA_EXECUTION_HASHES, key) && !Object.hasOwn(NFL_NBA_EVIDENCE_HASHES, key)) return content;
   const archive = JSON.parse(readFileSync(resolve(HARDENED_SNAPSHOT_DIR, 'sources.json'), 'utf8'));
   const current = Object.fromEntries([...new Set([...Object.keys(NFL_NBA_EXECUTION_HASHES), ...Object.keys(NFL_NBA_EVIDENCE_HASHES)])].map(source => [source,
@@ -400,19 +432,30 @@ function packageDependencyDeltaAllowed(path, originalText, currentText) {
       && current.packages['node_modules/unpdf']?.version === '1.8.1';
   } catch { return false; }
 }
-export function captureSources() {
+export function captureSources({ read = readFileSync } = {}) {
   const configs = ['package.json', 'package-lock.json', 'tsconfig.json', 'next.config.ts'];
   const paths = [...sourceFiles(resolve(ROOT, 'lib')), ...configs.map((path) => resolve(ROOT, path)).filter(existsSync)].sort();
-  return Object.fromEntries(paths.map((path) => [relative(ROOT, path).replaceAll('\\', '/'), readFileSync(path, 'utf8')]));
+  return Object.fromEntries(paths.map((path) => [relative(ROOT, path).replaceAll('\\', '/'), read(path, 'utf8')]));
 }
-function captureHardenedSources() {
-  const sources = captureSources();
+function captureHardenedSources({ read = readFileSync } = {}) {
+  const sources = captureSources({ read });
   for (const path of Object.keys(sources)) if (path.startsWith('lib/nfl/predictionLedger/')) delete sources[path];
   const communicationDir = resolve(ROOT, 'communication');
   if (existsSync(communicationDir)) for (const path of sourceFiles(communicationDir)) {
-    sources[relative(ROOT, path).replaceAll('\\', '/')] = readFileSync(path, 'utf8');
+    sources[relative(ROOT, path).replaceAll('\\', '/')] = read(path, 'utf8');
   }
   return Object.fromEntries(Object.entries(sources).sort(([first], [second]) => first.localeCompare(second)));
+}
+function captureLegacyProtectedSources(current) {
+  const legacy = { ...current };
+  for (const [path, parent] of Object.entries(NBA_CREDIT_SAFETY_LEGACY_PARENTS)) {
+    if (!Object.hasOwn(current, path)) continue;
+    const approval = NFL_NBA_EVIDENCE_HASHES[path];
+    const source = execFileSync('git', ['-C', ROOT, 'show', `${parent}:${path}`], { encoding: 'utf8' });
+    if (!approval || hash(source) !== approval.integrated) throw new Error(`NBA credit-safety legacy parent mismatch: ${path}`);
+    legacy[path] = source;
+  }
+  return legacy;
 }
 export function verifyFreeze({ communicationOnly = false } = {}) {
   const manifest = JSON.parse(readFileSync(resolve(SNAPSHOT_DIR, 'manifest.json'), 'utf8'));
@@ -453,13 +496,18 @@ export function verifyV1ParentArchive() {
   for (const [path, content] of Object.entries(baseSources)) if (hash(content) !== baseManifest.files[path]) throw new Error(`NFL_MODEL_V1 archived file hash mismatch: ${path}`);
   return baseManifest;
 }
-export function verifyHardenedFreeze() {
+export function verifyHardenedFreeze({ sources: { read = readFileSync } = {} } = {}) {
   const { baseManifest, baseSources } = readV1Base();
   const manifest = JSON.parse(readFileSync(resolve(HARDENED_SNAPSHOT_DIR, 'manifest.json'), 'utf8'));
   const archive = JSON.parse(readFileSync(resolve(HARDENED_SNAPSHOT_DIR, 'sources.json'), 'utf8'));
   if (manifest.modelVersion !== HARDENED_MODEL_VERSION || manifest.parentModelVersion !== MODEL_VERSION
     || manifest.parentSnapshotHash !== baseManifest.snapshotHash || hash(JSON.stringify(archive)) !== manifest.snapshotHash) throw new Error('Hardened archive identity/integrity failed');
-  const current = reviewedExecutionParentSources(reviewedEvidenceParentSources(captureHardenedSources(), archive), archive);
+  const liveSources = captureHardenedSources({ read });
+  const liveCreditSources = Object.fromEntries(Object.keys(NBA_CREDIT_SAFETY_SOURCE_HASHES).map(path => [path,
+    path.startsWith('lib/') ? liveSources[path] : read(resolve(ROOT, path), 'utf8')]));
+  assertApprovedNBACreditSafetySources(liveCreditSources);
+  const approvedParents = approvedNBAResearchParentSources(liveSources, archive, NBA_CREDIT_SAFETY_PARENT, { root: ROOT, read });
+  const current = reviewedExecutionParentSources(reviewedEvidenceParentSources(captureLegacyProtectedSources(approvedParents), archive), archive);
   const baselinePaths = new Set(execFileSync('git', ['-C', ROOT, 'ls-tree', '-r', '--name-only', RELIABILITY_BASELINE], { encoding: 'utf8' }).trim().split('\n'));
   const baseline = Object.fromEntries(Object.keys(RELIABILITY_SOURCE_APPROVED_HASHES).filter(path => baselinePaths.has(path))
     .map(path => [path, execFileSync('git', ['-C', ROOT, 'show', `${RELIABILITY_BASELINE}:${path}`], { encoding: 'utf8' })]));

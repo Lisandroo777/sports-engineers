@@ -48,6 +48,7 @@ function config() {
 }
 
 async function command<T>(args: Array<string | number>): Promise<T> {
+  if (process.env.VERCEL_ENV === 'preview') throw new Error('NFL prediction Redis adapter is disabled in Preview until namespace isolation is verified.');
   const target = config();
   if (!target || !hasDurableKV()) throw new Error('NFL prediction ledger requires shared durable Redis/KV in every environment.');
   const response = await fetch(target.url, { method: 'POST', headers: { authorization: `Bearer ${target.token}`, 'content-type': 'application/json' }, body: JSON.stringify(args) });

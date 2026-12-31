@@ -11,9 +11,9 @@ export function reconstructRotation(game: ContextGame, teamId: number): { state:
   if (!team?.rosterComplete || !game.completed || !game.completedAt) return unavailable('Complete starter/participation rows and final completion proof required.');
   const starters = team.players.filter(player => player.starter === true && player.didNotPlay === false);
   if (starters.length !== 5) return unavailable('Exactly five verified starters required.');
-  const plays = [...game.plays].sort((first, second) => first.sequence - second.sequence);
-  if (!plays.length || plays.some(play => !Number.isFinite(play.sequence) || play.period == null || play.secondsRemaining == null)
-    || new Set(plays.map(play => play.sequence)).size !== plays.length) return unavailable('Incomplete or ambiguous play sequence.');
+  if (!game.plays.length || game.plays.some(play => play.sequence == null || !Number.isFinite(play.sequence) || play.period == null || play.secondsRemaining == null)
+    || new Set(game.plays.map(play => play.sequence)).size !== game.plays.length) return unavailable('Incomplete or ambiguous play sequence.');
+  const plays = [...game.plays].sort((first, second) => first.sequence! - second.sequence!);
   const lastPeriod = Math.max(...plays.map(play => play.period!));
   if (lastPeriod < 4 || lastPeriod > 10) return unavailable('Unsupported or incomplete period coverage.');
   const elapsed = (period: number, remaining: number) => (period <= 4 ? (period - 1) * 720 : 2880 + (period - 5) * 300) + (period <= 4 ? 720 : 300) - remaining;

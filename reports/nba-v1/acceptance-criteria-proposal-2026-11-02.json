@@ -1,0 +1,85 @@
+{
+  "schemaVersion": "nba-v1-acceptance-proposal/1",
+  "status": "DRAFT_REQUIRES_INDEPENDENT_APPROVAL_BEFORE_EVALUATION",
+  "modelVersion": "NBA_MODEL_V1",
+  "approved": false,
+  "publishable": false,
+  "appliesToV2": false,
+  "scope": {
+    "phase": "REGULAR",
+    "markets": ["points", "rebounds", "assists"],
+    "period": "FULL_GAME",
+    "settlementRules": "Exact sportsbook overtime, participation, cancellation and push rules must match each source contract; no blanket low-minute void rule.",
+    "eightGameMinimum": 8,
+    "minimumHistoryMinutes": 5,
+    "history": "Distinct completed current-season same-phase games with exact market statistics, identity and observed availability before prediction. Prior-season games never satisfy this minimum.",
+    "availability": "Explicit fresh game-specific player availability, dated player/team identity, and no unresolved restriction or contradictory report. Lineup and role uncertainty remain blockers where required by existing qualification.",
+    "quoteMaxAgeMilliseconds": 300000,
+    "prices": "Exact original same-book two-sided price, line, side, period, overtime and settlement rules, with observed/update/known-at timestamps and source bytes."
+  },
+  "registration": {
+    "independentReviewerRequired": true,
+    "scopeAndThresholdsSignedBeforeHoldoutAccess": true,
+    "windowStart": null,
+    "windowEnd": null,
+    "modelAndCalibratorHashes": null,
+    "selectionPolicyHash": null,
+    "signedReviewerDecision": null,
+    "captureCutoffProposalMinutesBeforeTipoff": 60,
+    "untouchedStatus": "NOT_ESTABLISHED",
+    "selection": "Retain every eligible scored contract, excluded candidate, missing source and failed acquisition in the registered scope. Deduplicate calibration to one player-market-game/line, retain correlated game clusters. Select one wager per player-market-game by highest positive EV at the frozen decision time, never by eventual outcome.",
+    "analysis": "One terminal analysis of the registered untouched window. No outcome-driven extension, threshold tuning or repeated significance peeking. Capture incomplete windows as insufficient, not passing."
+  },
+  "proposedHoldoutMinimums": {
+    "uniqueSettledPlayerMarketGamePredictions": 1000,
+    "distinctGameClusters": 100,
+    "distinctSlates": 30,
+    "minimumSettledPredictionsPerPublishedMarket": 200,
+    "qualifyingSettledActionBets": 500,
+    "rationale": "Separate proposed V1 sample-adequacy floors across predictions, games, dates, markets and selected bets. These are engineering proposals, not empirically justified guarantees or inherited V2 policy. Reviewer must justify or replace them before registration; an inadequately powered result cannot pass."
+  },
+  "proposedProbabilityGates": {
+    "expectedCalibrationErrorMaximum": 0.03,
+    "calibrationBins": "Ten fixed equal-width probability bins, using all admitted priced predictions rather than only selected winners or bets.",
+    "brierDisadvantageVersusNoVigMarketMaximum": 0.005,
+    "logLoss": "Report raw and no-vig comparison across the full admitted universe, with uncertainty; reject nonfinite/invalid probabilities. Reviewer must set any additional numerical gate before holdout access.",
+    "probabilityConvention": "Conditional win probability given no push for binary Brier/log loss; separately retain original over/under/push fractions for EV and settlement. Disclose PUSH and VOID exclusion counts.",
+    "confidenceIntervals": "Report game-cluster bootstrap intervals for ECE, Brier difference and log-loss difference. Reviewer must review repeated players across games and effective independent sample size; game clustering alone does not establish independence.",
+    "sparseBins": "Do not publish unsupported probability ranges. Reviewer must predeclare admissible confidence ranges and minimum bin support; sparse tail bins cannot inherit aggregate calibration claims."
+  },
+  "proposedValueGates": {
+    "minimumPredictedNetEvPercentForSelection": 3,
+    "flatStakeUnits": 1,
+    "roi95LowerBoundStrictlyGreaterThan": 0,
+    "bootstrapResamples": 10000,
+    "bootstrapUnit": "GAME_CLUSTER",
+    "chronologicalHalves": "Selected-bet ROI must be strictly positive in both fixed chronological halves.",
+    "marketStability": "Each market proposed for publication must meet its sample floor and have strictly positive selected-bet ROI. No unsupported market inherits pooled approval.",
+    "maximumSinglePlayerBetShare": 0.05,
+    "roiAfterRemovingTopTenProfitPlayersStrictlyGreaterThan": 0,
+    "uncertainty": "Retain expected-return and realized-return distributions. A positive point estimate with a nonpositive lower confidence bound is not passing. Settlement rules, pushes, voids and missing outcomes must be explicitly reconciled."
+  },
+  "integrityAndMissingness": {
+    "allowedLeakageViolations": 0,
+    "allowedUnresolvedAdmittedIdentityOrPriceOrSettlementConflicts": 0,
+    "allowedPostTipoffOrBackdatedPredictions": 0,
+    "missingnessPolicy": "Report complete scheduled/acquired/scored/selected/settled flow. Missing sources/outcomes and quarantined records are coverage gaps; do not silently drop them or call them losing selections. Reviewer must set tolerable coverage and missingness thresholds before evaluation.",
+    "corrections": "Append corrected-source and settlement revisions with original record linkage; never overwrite original prediction, source timestamp or original grading evidence."
+  },
+  "independentDecisionsStillRequired": [
+    "Approve or replace every proposed numeric gate with a documented power/uncertainty justification before holdout access.",
+    "Sign exact model, dependencies, calibration and selection policy, and approve a genuinely untouched still-future scope with terminal analysis rule.",
+    "Specify permitted source/identity/availability evidence, final settlement mapping and coverage/missingness tolerances.",
+    "Approve conversion of audited receipt-backed records into FORWARD_SETTLED evaluation observations; local record labels alone are insufficient.",
+    "Review probability, EV, uncertainty and failure cohorts after settlement. Only a separate explicit authorization can change publication registry status."
+  ],
+  "implementationStatus": {
+    "incremental44PlayerHistory": "PREPARED_OFFLINE_AND_TESTED",
+    "localImmutablePregameAndSettlementRecords": "IMPLEMENTED_RESEARCH_ONLY_NOT_ADMITTED",
+    "genuineRealPredictionsCapturedByThisPreparation": 0,
+    "existingV1Evaluator": "DIAGNOSTIC_70_30_SLATE_SPLIT_NOT_A_PREREGISTERED_ACCEPTANCE_TEST",
+    "completePolicyEvaluator": "NOT_IMPLEMENTED_OR_APPROVED",
+    "productionCollection": "NOT_ENABLED",
+    "oddsPurchases": "NOT_AUTHORIZED"
+  }
+}

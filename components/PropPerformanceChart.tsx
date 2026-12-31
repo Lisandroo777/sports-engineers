@@ -42,10 +42,13 @@ export default function PropPerformanceChart({ games, line, selectedSide, timeRa
 
   useEffect(() => {
     const nextHeights = games.map((game) => { const value = getPlayerStat(game); return value <= 0 ? 0 : Math.max(10, Math.round((value / yAxisMax) * plotHeight)); });
-    setAnimatedHeights(Array(games.length).fill(0));
-    setAnimatedOpacity(Array(games.length).fill(0.18));
-    const timeoutId = window.setTimeout(() => { setAnimatedHeights(nextHeights); setAnimatedOpacity(Array(games.length).fill(1)); }, 30);
-    return () => window.clearTimeout(timeoutId);
+    let timeoutId: number | undefined;
+    const frameId = window.requestAnimationFrame(() => {
+      setAnimatedHeights(Array(games.length).fill(0));
+      setAnimatedOpacity(Array(games.length).fill(0.18));
+      timeoutId = window.setTimeout(() => { setAnimatedHeights(nextHeights); setAnimatedOpacity(Array(games.length).fill(1)); }, 30);
+    });
+    return () => { window.cancelAnimationFrame(frameId); window.clearTimeout(timeoutId); };
   }, [games, line, selectedSide, timeRange, plotHeight, yAxisMax]);
 
   function getBarWidth() {

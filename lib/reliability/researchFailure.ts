@@ -1,5 +1,5 @@
 export type ResearchStage = 'candidate-conversion' | 'session-build' | 'session-save'
-  | 'intent-ranking' | 'session-read' | 'response-serialization';
+  | 'intent-ranking' | 'session-read' | 'response-serialization' | 'nba-v1-bundle' | 'nba-receipt-read';
 
 export type ResearchFailureCategory = 'STORAGE' | 'AUTH' | 'PAYLOAD' | 'TIMEOUT'
   | 'PROVIDER' | 'INVALID_DATA' | 'UNKNOWN';
@@ -7,10 +7,11 @@ export type ResearchFailureCategory = 'STORAGE' | 'AUTH' | 'PAYLOAD' | 'TIMEOUT'
 export type ResearchFailureDiagnostic = {
   stage: ResearchStage | 'UNKNOWN';
   category: ResearchFailureCategory;
+  persistenceReason?: 'CIRCULAR_SESSION' | 'BIGINT_SESSION' | 'SESSION_SIZE_LIMIT' | 'STORAGE_FETCH_FAILED' | 'PERSISTENCE_TYPE_ERROR' | 'PERSISTENCE_OTHER';
 };
 
 const STAGES: readonly ResearchStage[] = ['candidate-conversion', 'session-build', 'session-save',
-  'intent-ranking', 'session-read', 'response-serialization'];
+  'intent-ranking', 'session-read', 'response-serialization', 'nba-v1-bundle', 'nba-receipt-read'];
 const CATEGORIES: readonly ResearchFailureCategory[] = ['STORAGE', 'AUTH', 'PAYLOAD', 'TIMEOUT',
   'PROVIDER', 'INVALID_DATA', 'UNKNOWN'];
 
@@ -24,6 +25,10 @@ const CATEGORY_PATTERNS: readonly [ResearchFailureCategory, RegExp][] = [
 ];
 
 function categoryFor(error: unknown): ResearchFailureCategory {
+  if (!(error instanceof Error)) return 'UNKNOWN';
+  if (error.message === 'Research session could not be persisted.' && error.cause instanceof Error) {
+    error = error.cause;
+  }
   if (!(error instanceof Error)) return 'UNKNOWN';
   const text = `${error.name} ${error.message}`.slice(0, 4096)
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, ' ')
@@ -49,10 +54,21 @@ export class ResearchStageError extends Error {
 }
 
 export function getResearchFailureDiagnostic(error: unknown): ResearchFailureDiagnostic {
-  return error instanceof ResearchStageError
+  const diagnostic: ResearchFailureDiagnostic = error instanceof ResearchStageError
     ? { stage: STAGES.includes(error.stage) ? error.stage : 'UNKNOWN',
       category: CATEGORIES.includes(error.category) ? error.category : 'UNKNOWN' }
     : { stage: 'UNKNOWN', category: categoryFor(error) };
+  const persistenceError = error instanceof ResearchStageError ? error.cause : error;
+  if (persistenceError instanceof Error && persistenceError.message === 'Research session could not be persisted.'
+    && persistenceError.cause instanceof Error) {
+    const cause = persistenceError.cause;
+    diagnostic.persistenceReason = /circular/i.test(cause.message) ? 'CIRCULAR_SESSION'
+      : /bigint/i.test(cause.message) ? 'BIGINT_SESSION'
+        : cause instanceof RangeError ? 'SESSION_SIZE_LIMIT'
+          : cause instanceof TypeError && cause.message === 'fetch failed' ? 'STORAGE_FETCH_FAILED'
+            : cause instanceof TypeError ? 'PERSISTENCE_TYPE_ERROR' : 'PERSISTENCE_OTHER';
+  }
+  return diagnostic;
 }
 
 export async function withResearchStage<Result>(

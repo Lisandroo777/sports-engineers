@@ -1,8 +1,12 @@
 import { addEvidence, sources } from './evidence';
 import type { BuildEnvironment, ScheduleContext } from './types';
 
+const basketballDateFormatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit',
+});
+
 export function basketballDate(timestamp: string): string {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(timestamp));
+  return basketballDateFormatter.format(new Date(timestamp));
 }
 const calendarDays = (first: string, second: string) => (Date.parse(`${basketballDate(second)}T12:00:00Z`) - Date.parse(`${basketballDate(first)}T12:00:00Z`)) / 86400000;
 

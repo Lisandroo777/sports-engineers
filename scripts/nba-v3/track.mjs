@@ -1,7 +1,7 @@
 // Research-only NBA forward tracking. Captures pregame lines/odds with model predictions; settles from ESPN box scores.
 // Persists in Upstash Redis (namespace nba:track:v1:) when UPSTASH_REDIS_REST_URL/TOKEN are set, else local files (dev only).
-// Dry run by default. Paid capture requires --execute and --approved-credits N (per run); the daily cap is enforced atomically.
-//   node scripts/nba-v3/track.mjs capture [--execute --approved-credits 150]
+// Paid capture is retired; the separate tracking ledger cannot authorize spending.
+//   node scripts/nba-v3/track.mjs capture
 //   node scripts/nba-v3/track.mjs settle
 //   node scripts/nba-v3/track.mjs status
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -71,6 +71,7 @@ async function seasonLogs(playerId, season, stat) {
 const nameKey = name => name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[.'’,-]/g, '').replace(/\b(jr|sr|ii|iii|iv)\b/g, '').replace(/\s+/g, ' ').trim();
 
 async function capture() {
+  if (execute) throw new Error('LEGACY_TRACKING_PAID_CAPTURE_RETIRED');
   const key = process.env.THE_ODDS_API_KEY?.trim();
   if (!key) throw new Error('THE_ODDS_API_KEY not available.');
   const eventsResponse = await fetch(`https://api.the-odds-api.com/v4/sports/basketball_nba/events?apiKey=${key}`, { signal: AbortSignal.timeout(20000) });

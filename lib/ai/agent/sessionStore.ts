@@ -1,7 +1,9 @@
 import type * as Fs from 'fs';
 import { join } from 'path';
 import { randomUUID } from 'crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { deflateSync, inflateSync } from 'node:zlib';
+import { serialize, deserialize } from 'node:v8';
 import type { ResearchSession } from './session';
 import { allowLocalPersistenceFallback, hasDurableKV, kvDel, kvGetJson, kvSetJson } from '../../storage/kv';
 
@@ -24,6 +26,7 @@ const MAX_KV_CHUNKS = 1024;
 const KV_CHUNK_READ_CONCURRENCY = 4;
 const MAX_RECOVERY_SESSIONS = 20;
 const MAX_RECOVERY_BYTES = 5 * 1024 * 1024;
+const SESSION_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const recoverySessions = new Map<string, { stored: StoredSession; bytes: number }>();
 
 interface StoredSession {
@@ -31,18 +34,26 @@ interface StoredSession {
   savedAt: number;
   expiresAt: number;
   session?: ResearchSession;
-  sessionEncoding?: 'deflate-base64-v1';
+  sessionEncoding?: 'deflate-base64-v1' | 'deflate-v8-base64-v1';
   compressedSession?: string;
   compressedSessionChunks?: number;
 }
 
 function compressedKVSession(session: ResearchSession): Pick<StoredSession, 'sessionEncoding' | 'compressedSession'> {
-  return { sessionEncoding: 'deflate-base64-v1', compressedSession: deflateSync(Buffer.from(JSON.stringify(session))).toString('base64') };
+  if (session.sport === 'nba') {
+    return { sessionEncoding: 'deflate-v8-base64-v1', compressedSession: deflateSync(serialize(session)).toString('base64') };
+  }
+  try {
+    return { sessionEncoding: 'deflate-base64-v1', compressedSession: deflateSync(Buffer.from(JSON.stringify(session))).toString('base64') };
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    return { sessionEncoding: 'deflate-v8-base64-v1', compressedSession: deflateSync(serialize(session)).toString('base64') };
+  }
 }
 
 function chunkKeys(id: string, stored: StoredSession): string[] | null {
   const count = stored.compressedSessionChunks;
-  if (stored.sessionEncoding !== 'deflate-base64-v1' || typeof count !== 'number' || !Number.isInteger(count) || count < 1 || count > MAX_KV_CHUNKS) return null;
+  if (!['deflate-base64-v1', 'deflate-v8-base64-v1'].includes(stored.sessionEncoding ?? '') || typeof count !== 'number' || !Number.isInteger(count) || count < 1 || count > MAX_KV_CHUNKS) return null;
   return Array.from({ length: count }, (_, index) => `${SESSION_KEY_PREFIX}${id}:chunk:${index}`);
 }
 
@@ -71,9 +82,11 @@ async function saveDurableSession(stored: StoredSession): Promise<void> {
 
 function sessionFromStored(stored: StoredSession): ResearchSession | null {
   if (isWellFormed(stored.session)) return stored.session;
-  if (stored.sessionEncoding !== 'deflate-base64-v1' || typeof stored.compressedSession !== 'string') return null;
+  if (!['deflate-base64-v1', 'deflate-v8-base64-v1'].includes(stored.sessionEncoding ?? '') || typeof stored.compressedSession !== 'string') return null;
   try {
-    const session = JSON.parse(inflateSync(Buffer.from(stored.compressedSession, 'base64')).toString('utf8')) as unknown;
+    const inflated = inflateSync(Buffer.from(stored.compressedSession, 'base64'));
+    const session: unknown = stored.sessionEncoding === 'deflate-v8-base64-v1'
+      ? deserialize(inflated) : JSON.parse(inflated.toString('utf8'));
     return isWellFormed(session) ? session : null;
   } catch {
     return null;
@@ -91,7 +104,7 @@ function rememberDurableSession(id: string, stored: StoredSession, session: Rese
   recoverySessions.delete(id);
   const expiresAt = Math.min(stored.expiresAt, stored.savedAt + TTL_MS, Date.now() + TTL_MS);
   if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return;
-  const compressed = !stored.session && stored.sessionEncoding === 'deflate-base64-v1' && typeof stored.compressedSession === 'string'
+  const compressed = !stored.session && (stored.sessionEncoding === 'deflate-base64-v1' || stored.sessionEncoding === 'deflate-v8-base64-v1') && typeof stored.compressedSession === 'string'
     ? { sessionEncoding: stored.sessionEncoding, compressedSession: stored.compressedSession }
     : compressedKVSession(session);
   const snapshot: StoredSession = { id, savedAt: stored.savedAt, expiresAt, ...compressed };
@@ -147,8 +160,20 @@ async function sweep() {
   }
 }
 
-export async function saveResearchSession(session: ResearchSession): Promise<string> {
-  const id = randomUUID();
+export async function saveResearchSession(session: ResearchSession, stableId?: string): Promise<string> {
+  if (stableId !== undefined && !SESSION_ID.test(stableId)) {
+    throw new Error('Research session could not be persisted.');
+  }
+  const id = stableId ?? randomUUID();
+  if (stableId) {
+    const existing = await getResearchSession(id);
+    if (existing) {
+      if (!isDeepStrictEqual({ ...existing, generatedAt: session.generatedAt }, session)) {
+        throw new Error('Research session could not be persisted.');
+      }
+      return id;
+    }
+  }
   const savedAt = Date.now();
   const expiresAt = savedAt + TTL_MS;
   try {
@@ -164,8 +189,8 @@ export async function saveResearchSession(session: ResearchSession): Promise<str
     const { existsSync, mkdirSync, writeFileSync } = await fsApi();
     if (!existsSync(STORE_DIR)) mkdirSync(STORE_DIR, { recursive: true });
     writeFileSync(filePathFor(id), JSON.stringify({ id, savedAt, expiresAt, session }), 'utf-8');
-  } catch {
-    throw new Error('Research session could not be persisted.');
+  } catch (cause) {
+    throw new Error('Research session could not be persisted.', { cause });
   }
   await sweep();
   return id;

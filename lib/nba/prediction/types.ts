@@ -1,10 +1,12 @@
 import type { NBAAnalyzableMarket } from '../market';
 import type { NBAGameLogEntry } from '../types';
-import type { NBAResearchContext, NBAEvidence } from '../context/types';
+import type { NBAResearchContext, NBAEvidence, SourceReference } from '../context/types';
 import type { NBAIntelligenceSnapshot, IntelligenceEvidence } from '../intelligence/types';
+import type { PlayerAvailability } from './playerAvailability';
+import type { NBAPlayerModelBinding } from './playerModelRevision';
 
 export type NBASeasonPhase = 'REGULAR' | 'PLAY_IN' | 'POSTSEASON' | 'PRESEASON' | 'ALL_STAR' | 'UNKNOWN';
-export type NBAInjuryEvidence = 'FEED_UNAVAILABLE' | 'REPORT_MISSING' | 'REPORTED_AVAILABLE' | 'PROBABLE' | 'QUESTIONABLE' | 'DOUBTFUL' | 'OUT' | 'MINUTES_RESTRICTED' | 'UNKNOWN';
+export type NBAInjuryEvidence = 'FEED_UNAVAILABLE' | 'REPORT_MISSING' | 'REPORTED_AVAILABLE' | 'NOT_LISTED' | 'PROBABLE' | 'QUESTIONABLE' | 'DOUBTFUL' | 'OUT' | 'MINUTES_RESTRICTED' | 'UNKNOWN';
 export type NBAModelGrade = 'PENDING' | 'WIN' | 'LOSS' | 'PUSH' | 'VOID' | 'UNGRADABLE';
 
 export interface NBAObservedGame {
@@ -23,6 +25,7 @@ export interface NBAContextModelEvidence {
   asOf: string;
   cutoff: string;
   injury: NBAInjuryEvidence;
+  availabilityEvidence?: PlayerAvailability;
   minutesRestricted: boolean;
   contextEvidence: NBAEvidence[];
   intelligenceSnapshotId: string | null;
@@ -41,6 +44,9 @@ export interface NBAProjectionInput {
   targetTipoff: string;
   observations: NBAObservedGame[];
   injury: NBAInjuryEvidence;
+  availabilityEvidence?: PlayerAvailability;
+  officialInjuryProvenance?: { gameId: string; teamId: number; playerId: number; tipoff: string;
+    status: 'OUT' | 'DOUBTFUL' | 'QUESTIONABLE' | 'PROBABLE' | 'AVAILABLE'; report: SourceReference; identity: SourceReference };
   researchContext?: NBAResearchContext | null;
   intelligenceSnapshot?: NBAIntelligenceSnapshot | null;
   line?: number | null;
@@ -48,6 +54,9 @@ export interface NBAProjectionInput {
   americanOdds?: number | null;
   sportsbook?: string | null;
   quoteTimestamp?: string | null;
+  evaluatedAt?: string;
+  gameCompleted?: boolean;
+  researchOnly?: boolean;
   oppositeQuote?: {
     market: NBAAnalyzableMarket;
     line: number;
@@ -75,6 +84,9 @@ export interface NBAWindowRates {
 }
 
 export interface NBAProjectionResult {
+  /** Absent on legacy archives. Never infer or backfill a revision. */
+  modelBinding?: NBAPlayerModelBinding;
+  evaluatedAt?: string;
   modelVersion: 'NBA_MODEL_V1';
   validationStatus: 'UNVALIDATED';
   playerId: number;
