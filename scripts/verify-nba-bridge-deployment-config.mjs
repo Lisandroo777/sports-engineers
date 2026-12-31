@@ -49,8 +49,23 @@ export const NBA_PREVIEW_BRIDGE_CONFIG = Object.freeze({
 });
 
 const deploymentSecrets = {
-  website: ['DEEPSIDE2_COORDINATOR_BRIDGE_SECRET', 'DEEPSIDE2_COORDINATOR_PROTECTION_BYPASS'],
-  coordinator: ['DEEPSIDE2_COORDINATOR_BRIDGE_SECRET', 'DEEPSIDE2_COORDINATOR_PROTECTION_BYPASS', 'THE_ODDS_API_KEY'],
+  website: ['DEEPSIDE2_COORDINATOR_BRIDGE_SECRET', 'DEEPSIDE2_COORDINATOR_PROTECTION_BYPASS',
+    'PAID_RESEARCH_OPERATOR_SECRET', 'KV_REST_API_URL', 'KV_REST_API_TOKEN'],
+  coordinator: ['DEEPSIDE2_COORDINATOR_BRIDGE_SECRET', 'DEEPSIDE2_COORDINATOR_PROTECTION_BYPASS',
+    'THE_ODDS_API_KEY', 'PAID_RESEARCH_OPERATOR_SECRET', 'KV_REST_API_URL', 'KV_REST_API_TOKEN'],
+};
+
+const deploymentBindings = {
+  website: {
+    NBA_OPERATOR_SESSIONS_ENABLED: 'true',
+    NBA_OPERATOR_VERCEL_USERNAME: 'lisandroo777',
+    NBA_OPERATOR_VERCEL_USER_ID: 'F8cWoMql0tqKB80Bpx4ua5Aa',
+  },
+  coordinator: {
+    NBA_OPERATOR_SESSIONS_ENABLED: 'true',
+    NBA_OPERATOR_VERCEL_USERNAME: 'lisandroo777',
+    NBA_OPERATOR_VERCEL_USER_ID: 'F8cWoMql0tqKB80Bpx4ua5Aa',
+  },
 };
 
 export function inferBridgeDeploymentRole(env) {
@@ -67,7 +82,10 @@ export function validatePreviewBridgeDeploymentConfig(role, env) {
     throw new Error('NBA_PREVIEW_CONFIG_BRANCH_INVALID');
   }
   for (const [key, value] of Object.entries(NBA_PREVIEW_BRIDGE_CONFIG[role])) {
-    if (env[key] !== value) throw new Error('NBA_PREVIEW_CONFIG_VALUE_INVALID');
+    if (env[key] !== value) throw new Error(`NBA_PREVIEW_CONFIG_VALUE_INVALID:${key}`);
+  }
+  for (const [key, value] of Object.entries(deploymentBindings[role])) {
+    if (env[key] !== value) throw new Error(`NBA_PREVIEW_CONFIG_VALUE_INVALID:${key}`);
   }
   for (const key of deploymentSecrets[role]) {
     if (typeof env[key] !== 'string' || env[key].length < 16 || /\s|\[(?:SENSITIVE|REDACTED)\]/i.test(env[key])) {
