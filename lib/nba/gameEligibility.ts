@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { getNBASchedule, type NBAScheduleStatus } from './schedule';
+import { evaluateNBAUpcomingGame } from './upcomingGameEligibility';
 import type { NBAGame } from './types';
 
 type ScheduleSnapshot = { schedule: NBAGame[]; statuses: Map<string, NBAScheduleStatus> };
@@ -27,8 +28,7 @@ async function readSchedule(date: string): Promise<ScheduleSnapshot> {
 export async function verifyNBAUpcomingGame(date: string, expected: NBAGame): Promise<boolean> {
   const { schedule, statuses } = await readNBAEligibilitySnapshot(date);
   const current = schedule.find(game => game.id === expected.id);
-  return Boolean(current && statuses.get(expected.id) === 'SCHEDULED' && !current.completed
+  return Boolean(current && evaluateNBAUpcomingGame(current, statuses.get(expected.id), date).eligible
     && current.homeTeam.id === expected.homeTeam.id && current.awayTeam.id === expected.awayTeam.id
-    && Number.isFinite(Date.parse(current.gameTime)) && Date.parse(current.gameTime) === Date.parse(expected.gameTime)
-    && Date.parse(current.gameTime) > Date.now());
+    && Date.parse(current.gameTime) === Date.parse(expected.gameTime));
 }

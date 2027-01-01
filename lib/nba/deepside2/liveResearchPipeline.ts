@@ -21,6 +21,7 @@ import { currentNBAPlayerModelIdentity, withNBAPlayerModelIdentityScope } from '
 import { projectNBAGame } from '../prediction/gameLines/model';
 import { nbaResearchSlateDate } from '../prediction/researchReceipt';
 import { getNBAMarketMetadata } from '../oddsTypes';
+import { evaluateNBAUpcomingGame } from '../upcomingGameEligibility';
 import { collectDeepside2OfficialInjuries, mergeDeepside2OfficialInjuries, type Deepside2OfficialInjury } from './officialInjuries';
 import { readDeepside2HistoricalReceipt } from './historicalReceiptPricing';
 import { priceDeepside2GameResearch, type Deepside2GameResearchPrice } from './gameResearchPricing';
@@ -469,16 +470,15 @@ function phase(input: LiveInput, sources: LiveResearchSources) {
     const now = sources.now().getTime();
     const exclusions: Array<{ gameId: string; reason: string }> = [];
     const eligibleGames = schedule.filter(game => {
-      const status = statuses.get(game.id) ?? 'UNKNOWN';
-      const start = Date.parse(game.gameTime);
-      const dateMatches = Number.isFinite(start) && nbaResearchSlateDate(game.gameTime) === input.targetDate;
-      const reason = status === 'UNKNOWN' ? 'OFFICIAL_GAME_STATUS_UNVERIFIED'
-        : game.completed ? 'GAME_ALREADY_COMPLETED'
-          : !dateMatches ? 'TARGET_DATE_MISMATCH'
-            : start <= now ? 'GAME_ALREADY_STARTED'
-              : status === 'NOT_SCHEDULED' ? 'OFFICIAL_GAME_NOT_SCHEDULED' : null;
+      const decision = evaluateNBAUpcomingGame(game, statuses.get(game.id) ?? 'UNKNOWN', input.targetDate, now);
+      const reason = decision.reason === 'ELIGIBLE' ? null
+        : decision.reason === 'STATUS_UNVERIFIED' || decision.reason === 'INVALID_START' ? 'OFFICIAL_GAME_STATUS_UNVERIFIED'
+          : decision.reason === 'COMPLETED' ? 'GAME_ALREADY_COMPLETED'
+            : decision.reason === 'WRONG_SLATE_DATE' ? 'TARGET_DATE_MISMATCH'
+            : decision.reason === 'STARTED' || decision.reason === 'IN_PROGRESS'
+              ? 'GAME_ALREADY_STARTED' : 'OFFICIAL_GAME_NOT_SCHEDULED';
       if (reason) exclusions.push({ gameId: game.id, reason });
-      return reason === null;
+      return decision.eligible;
     });
     const eligible = eligibleGames.slice(0, MAX_GAMES);
     for (const game of eligibleGames.slice(MAX_GAMES)) exclusions.push({ gameId: game.id, reason: 'SLATE_GAME_LIMIT' });

@@ -13,7 +13,7 @@ interface RawEvent {
   competitions: Array<{ competitors: RawCompetitor[]; status?: RawStatus }>;
 }
 
-export type NBAScheduleStatus = 'SCHEDULED' | 'NOT_SCHEDULED' | 'UNKNOWN';
+export type NBAScheduleStatus = 'SCHEDULED' | 'IN_PROGRESS' | 'NOT_SCHEDULED' | 'UNKNOWN';
 
 export function normalizeNBAScheduleStatuses(data: { events?: RawEvent[] }): Map<string, NBAScheduleStatus> {
   const statuses = new Map<string, NBAScheduleStatus>();
@@ -21,9 +21,10 @@ export function normalizeNBAScheduleStatuses(data: { events?: RawEvent[] }): Map
     const sources = [event.status?.type, event.competitions?.[0]?.status?.type].filter(source => source != null);
     const normalized = sources.map<NBAScheduleStatus>(source => {
       if (!source.name || !['pre', 'in', 'post'].includes(source.state ?? '') || typeof source.completed !== 'boolean') return 'UNKNOWN';
+      if (['STATUS_CANCELED', 'STATUS_CANCELLED', 'STATUS_POSTPONED'].includes(source.name)) return 'NOT_SCHEDULED';
       if (source.name === 'STATUS_SCHEDULED' && source.state === 'pre' && source.completed === false) return 'SCHEDULED';
-      if (source.completed || source.state === 'in' || source.state === 'post'
-        || ['STATUS_CANCELED', 'STATUS_CANCELLED', 'STATUS_POSTPONED'].includes(source.name)) return 'NOT_SCHEDULED';
+      if (source.state === 'in' && !source.completed) return 'IN_PROGRESS';
+      if (source.completed || source.state === 'post') return 'NOT_SCHEDULED';
       return 'UNKNOWN';
     });
     const status = normalized.length && normalized.every(item => item === normalized[0]) ? normalized[0] : 'UNKNOWN';
@@ -56,12 +57,12 @@ export async function getNBASchedule(date?: string, collector?: NBAESPNCollector
 }
 
 export function normalizeNBASchedule(data: { events?: RawEvent[] }): NBAGame[] {
-  return (data.events ?? []).map((event) => {
+  return (data.events ?? []).flatMap((event) => {
     const competition = event.competitions?.[0];
     const home = competition?.competitors?.find((team) => team.homeAway === 'home');
     const away = competition?.competitors?.find((team) => team.homeAway === 'away');
-    if (!home || !away) throw new Error('Malformed NBA scoreboard event');
-    return {
+    if (!home || !away) return [];
+    return [{
       id: event.id,
       gameTime: event.date,
       seasonId: event.season?.year == null ? null : String(event.season.year),
@@ -72,7 +73,7 @@ export function normalizeNBASchedule(data: { events?: RawEvent[] }): NBAGame[] {
       awayTeam: normalizeTeam(away.team),
       homeScore: home.score == null ? null : Number(home.score),
       awayScore: away.score == null ? null : Number(away.score),
-      completed: Boolean(competition?.status?.type?.completed),
-    };
+      completed: Boolean(competition?.status?.type?.completed ?? event.status?.type?.completed),
+    }];
   });
 }

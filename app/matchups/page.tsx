@@ -14,6 +14,7 @@ import { getResearchHref } from "../../lib/researchHref";
 import { AlertsTab, InsightsTab, LineupTab, OddsTab, PropsTab, TrendsTab } from "./tabComponents";
 import { type Batter } from "./mockData";
 import { buildLiveMatchupData, splitRecord } from "./liveAdapter";
+import { isNBAMatchupRequest, NBAMatchups } from "../../components/NBAMatchups";
 import type { MLBGame, MLBProbablePitcher, MLBTeamRecord } from "../../lib/mlb/types";
 import type { NormalizedProp } from "../../lib/odds/types";
 
@@ -105,13 +106,19 @@ function shortTeamName(team: { name: string; abbreviation?: string | null }) {
 
 export default function MatchupsPage() {
   return (
-    <Suspense fallback={<div className="flex h-screen items-center justify-center bg-[#060d18] text-sm text-slate-400">Loading today&apos;s MLB games…</div>}>
+    <Suspense fallback={<div className="flex h-screen items-center justify-center bg-[#060d18] text-sm text-slate-400">Loading matchups…</div>}>
       <MatchupsPageContent />
     </Suspense>
   );
 }
 
 function MatchupsPageContent() {
+  const searchParams = useSearchParams();
+  if (isNBAMatchupRequest(searchParams.get('sport'), searchParams.get('game'))) return <NBAMatchups />;
+  return <MLBMatchupsPageContent />;
+}
+
+function MLBMatchupsPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
 

@@ -10,8 +10,8 @@ const PurchasedResearchRecovery = dynamic(
   () => import('./NBAManualAcquisition').then(module => module.PurchasedResearchRecovery),
 );
 
-export function NBAOperatorSession({ allowEnrollment = true, research }: { allowEnrollment?: boolean;
-  research?: { date: string; games: Array<{ gameId: string; matchup: string; tipoff: string }> } }) {
+export function NBAOperatorSession({ allowEnrollment = true, date, initialGameId = "", hasExplicitGameSelection = Boolean(initialGameId) }:
+  { allowEnrollment?: boolean; date: string; initialGameId?: string; hasExplicitGameSelection?: boolean }) {
   const [authorized, setAuthorized] = useState<boolean | null>(null);
   const [statusUnavailable, setStatusUnavailable] = useState(false);
   const [statusRevision, setStatusRevision] = useState(0);
@@ -136,7 +136,7 @@ export function NBAOperatorSession({ allowEnrollment = true, research }: { allow
         </button>
       </div>
       {testAuthorizationUnavailable && <p role="alert" className="text-rose-300">Authorization status is unavailable. No paid search or new budget approval can proceed.</p>}
-      {research && <NBAHostedAcquisition date={research.date} games={research.games} />}
+      <NBAHostedAcquisition date={date} initialGameId={initialGameId} hasExplicitGameSelection={hasExplicitGameSelection} />
       <PurchasedResearchRecovery />
     </div>}
     {message && <span role="status">{message}</span>}

@@ -290,13 +290,9 @@ export const dashboardData: Record<DashboardSport, DashboardSectionData> = {
     ],
   },
   NBA: {
-    summary: { gamesToday: 10, propsTracked: 311, highConfidenceProps: 19, savedPicks: 4, marketMovers: 2, importantAlerts: 1 },
-    games: [
-      { id: 'nba-1', awayTeam: 'Celtics', awayRecord: '44-18', homeTeam: 'Knicks', homeRecord: '38-24', time: '7:30 PM', stadium: 'Madison Square Garden', weather: 'Indoor' },
-    ],
-    opportunities: [
-      { id: 'opp-nba-1', player: 'Jayson Tatum', team: 'BOS', opponent: 'NYK', prop: 'Points', line: '26.5', side: 'Over', confidence: 78, l5: 74, l10: 73, l20: 75, projectedValue: 6.8, avatar: 'JT', rationale: 'Averaging 29.4 PPG over his last 5 games.' },
-    ],
+    summary: { gamesToday: 0, propsTracked: 0, highConfidenceProps: 0, savedPicks: 0, marketMovers: 0, importantAlerts: 0 },
+    games: [],
+    opportunities: [],
     marketMovers: [],
     recentResearch: [],
     alerts: [],

@@ -335,10 +335,13 @@ async function runNBAFinderDeepSearchInternal(
   if (preparedPublic && !archived && !options.historicalReplay) {
     scheduleStatuses = readNBAPreparedGameStatuses(options.preparedPublicEvidence!, slateDate);
   }
-  const scopedFuture = scheduled.filter(game => !game.completed && scheduleStatuses.get(game.id) !== 'NOT_SCHEDULED'
-    && (!Number.isFinite(Date.parse(game.gameTime)) || Date.parse(game.gameTime) > researchNow())
-    && !options.excludedGameIds?.includes(game.id)
-    && (options.validationGameIds == null || options.validationGameIds.includes(game.id)));
+  const scopedFuture = scheduled.filter(game => {
+    const status = scheduleStatuses.get(game.id);
+    return !game.completed && status !== 'NOT_SCHEDULED' && status !== 'IN_PROGRESS'
+      && (!Number.isFinite(Date.parse(game.gameTime)) || Date.parse(game.gameTime) > researchNow())
+      && !options.excludedGameIds?.includes(game.id)
+      && (options.validationGameIds == null || options.validationGameIds.includes(game.id));
+  });
   const unknownStatus = options.historicalReplay || archived ? [] : scopedFuture.filter(game =>
     (scheduleStatuses.get(game.id) ?? 'UNKNOWN') === 'UNKNOWN' || !Number.isFinite(Date.parse(game.gameTime)));
   const bettable = scheduled.filter((game) => (options.historicalReplay || !game.completed)

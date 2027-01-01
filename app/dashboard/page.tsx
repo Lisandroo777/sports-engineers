@@ -11,7 +11,9 @@ import { TeamLogo } from '../../components/TeamLogo';
 import { AppSidebar } from '../../components/AppSidebar';
 import { NewsAlertsPanel } from '../../components/NewsAlertsPanel';
 import { AddPickButton } from '../../components/AddPickButton';
+import { NBAUpcomingSlate } from '../../components/NBAUpcomingSlate';
 import { getResearchHref } from '../../lib/researchHref';
+import { todaySlateDate } from '../../lib/dateModel';
 import { getPropById } from '../research/mockData';
 import { dashboardData, sportOptions, type DashboardGame, type DashboardSport } from './mockData';
 import type { MLBGame } from '../../lib/mlb/types';
@@ -47,6 +49,8 @@ export default function DashboardPage() {
   const [startHereOpen, setStartHereOpen] = useState(true);
   const [liveGames, setLiveGames] = useState<MLBGame[] | null>(null);
   const [liveGamesError, setLiveGamesError] = useState(false);
+  const [nbaDate, setNbaDate] = useState('');
+  const [selectedNBAGameIds, setSelectedNBAGameIds] = useState<string[]>([]);
 
   const data = dashboardData[selectedSport];
   const games: DashboardGame[] = selectedSport === 'MLB'
@@ -64,7 +68,7 @@ export default function DashboardPage() {
         homePitcherName: game.homeProbableStarter?.name ?? 'Data unavailable',
         weather: 'Weather data unavailable',
       }))
-    : data.games;
+    : selectedSport === 'NBA' ? [] : data.games;
   // Computed client-side only to avoid server/client hydration mismatch
   const [today, setToday] = useState('');
   const [dateShort, setDateShort] = useState('');
@@ -74,6 +78,7 @@ export default function DashboardPage() {
       if (cancelled) return;
       setToday(new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' }));
       setDateShort(new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' }));
+      setNbaDate(todaySlateDate());
     });
     return () => { cancelled = true; };
   }, []);
@@ -99,6 +104,15 @@ export default function DashboardPage() {
     const q = query.trim().toLowerCase();
     return data.quickPlayers.filter((p) => p.name.toLowerCase().includes(q));
   }, [data.quickPlayers, query]);
+  const startSteps = selectedSport === 'NBA' ? [
+    { n: '1', icon: '🏀', title: 'Choose a Game', desc: "Select an official NBA matchup from today's live schedule.", href: `/matchups?sport=nba${nbaDate ? `&date=${nbaDate}` : ''}` },
+    { n: '2', icon: '🔍', title: 'Run NBA Research', desc: 'Review source-linked research for eligible games on a selected date.', href: `/ai?sport=nba${nbaDate ? `&date=${nbaDate}` : ''}` },
+    { n: '3', icon: '📋', title: 'Review Evidence', desc: 'Inspect research evidence, freshness and limitations before acting.', href: `/ai?sport=nba${nbaDate ? `&date=${nbaDate}` : ''}` },
+  ] : [
+    { n: '1', icon: '🏟️', title: 'Choose a Game', desc: "See today's MLB matchups, probable pitchers, and conditions.", href: '/matchups' },
+    { n: '2', icon: '🔍', title: 'Research a Player', desc: 'Check recent performance, matchup context, and hit rates.', href: '/research' },
+    { n: '3', icon: '🎯', title: 'Compare Opportunities', desc: 'Use confidence scores and market movement before deciding.', href: '/picks' },
+  ];
 
   return (
     <div className="flex h-screen overflow-hidden bg-[#060d18] text-white">
@@ -122,8 +136,8 @@ export default function DashboardPage() {
             <kbd className="hidden rounded border border-white/10 px-1.5 py-0.5 text-[10px] text-slate-600 md:inline">⌘K</kbd>
           </label>
           <div className="ml-auto flex min-w-0 items-center gap-2">
-            <button disabled title="Only MLB is supported today" className="flex shrink-0 cursor-not-allowed items-center gap-1.5 whitespace-nowrap rounded-xl border border-white/8 bg-white/5 px-3 py-1.5 text-sm font-medium text-white opacity-50">
-              ⚾ MLB <span className="text-slate-500">▾</span>
+            <button disabled title="Choose a sport using the tabs below" className="flex shrink-0 cursor-not-allowed items-center gap-1.5 whitespace-nowrap rounded-xl border border-white/8 bg-white/5 px-3 py-1.5 text-sm font-medium text-white opacity-50">
+              {selectedSport === 'NBA' ? '🏀' : selectedSport === 'MLB' ? '⚾' : '🏟️'} {selectedSport} <span className="text-slate-500">▾</span>
             </button>
             <button disabled title="Only today's schedule is supported right now" className="flex shrink-0 cursor-not-allowed items-center gap-1.5 whitespace-nowrap rounded-xl border border-white/8 bg-white/5 px-3 py-1.5 text-sm font-medium text-white opacity-50">
               📅 <span className="hidden sm:inline">Today,</span> {dateShort} <span className="text-slate-500">▾</span>
@@ -145,7 +159,7 @@ export default function DashboardPage() {
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div>
                   <h1 className="text-2xl font-bold text-white">Good evening, Lisandro 👋</h1>
-                  <p className="mt-1 text-sm text-slate-400">{"Here's your MLB overview for"} {today}</p>
+                  <p className="mt-1 text-sm text-slate-400">{"Here's your"} {selectedSport} overview for {today}</p>
                 </div>
                 <div className="flex w-full items-center gap-3 rounded-2xl border border-white/8 bg-white/4 p-3 pr-4 sm:w-auto sm:shrink-0">
                   <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 text-base">⭐</div>
@@ -163,11 +177,11 @@ export default function DashboardPage() {
               {/* Daily Snapshot */}
               <div className="grid grid-cols-2 gap-x-4 gap-y-3 rounded-2xl border border-white/5 bg-white/3 px-4 py-3.5 sm:flex sm:flex-wrap sm:items-center sm:gap-x-6 sm:px-5">
                 {[
-                  { value: selectedSport === 'MLB' ? liveGames?.length ?? '—' : data.summary.gamesToday, label: 'Games Today', icon: '🏟️', highlight: false, warn: false },
-                  { value: data.summary.propsTracked, label: 'Props Tracked', icon: '📋', highlight: false, warn: false },
-                  { value: data.summary.highConfidenceProps, label: 'Strong Opportunities', icon: '🎯', highlight: true, warn: false },
-                  { value: data.summary.marketMovers, label: 'Market Movers', icon: '📈', highlight: false, warn: false },
-                  { value: data.summary.importantAlerts, label: 'Alerts', icon: '🔔', highlight: false, warn: data.summary.importantAlerts > 0 },
+                  { value: selectedSport === 'MLB' ? liveGames?.length ?? '—' : selectedSport === 'NBA' ? '—' : data.summary.gamesToday, label: 'Games Today', icon: '🏟️', highlight: false, warn: false },
+                  { value: selectedSport === 'NBA' ? '—' : data.summary.propsTracked, label: 'Props Tracked', icon: '📋', highlight: false, warn: false },
+                  { value: selectedSport === 'NBA' ? '—' : data.summary.highConfidenceProps, label: 'Strong Opportunities', icon: '🎯', highlight: true, warn: false },
+                  { value: selectedSport === 'NBA' ? '—' : data.summary.marketMovers, label: 'Market Movers', icon: '📈', highlight: false, warn: false },
+                  { value: selectedSport === 'NBA' ? '—' : data.summary.importantAlerts, label: 'Alerts', icon: '🔔', highlight: false, warn: data.summary.importantAlerts > 0 },
                 ].map((s) => (
                   <div key={s.label} className="flex min-w-0 items-center gap-2">
                     <span className="text-lg">{s.icon}</span>
@@ -191,11 +205,7 @@ export default function DashboardPage() {
                 </button>
                 {startHereOpen && (
                   <div className="grid gap-3 px-5 pb-5 sm:grid-cols-3">
-                    {[
-                      { n: '1', icon: '🏟️', title: 'Choose a Game', desc: "See today's MLB matchups, probable pitchers, and conditions.", href: '/matchups' },
-                      { n: '2', icon: '🔍', title: 'Research a Player', desc: 'Check recent performance, matchup context, and hit rates.', href: '/research' },
-                      { n: '3', icon: '🎯', title: 'Compare Opportunities', desc: 'Use confidence scores and market movement before deciding.', href: '/picks' },
-                    ].map((step) => (
+                    {startSteps.map((step) => (
                       <Link key={step.n} href={step.href} className="flex items-start gap-3 rounded-xl bg-white/4 p-3.5 transition hover:bg-white/7">
                         <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 text-sm font-bold text-emerald-400">{step.n}</div>
                         <div>
@@ -224,10 +234,20 @@ export default function DashboardPage() {
               {/* Today's Games */}
               <section>
                 <div className="mb-3 flex items-center justify-between">
-                  <h2 className="font-semibold text-white">{"Today's Games"}</h2>
-                  <Link href="/matchups" className="text-sm text-slate-400 transition hover:text-emerald-400">View Full Schedule →</Link>
+                  <h2 className="font-semibold text-white">{selectedSport === 'NBA' ? 'NBA schedule' : "Today's Games"}</h2>
+                  <Link href={selectedSport === 'NBA' ? `/matchups?sport=nba${nbaDate ? `&date=${nbaDate}` : ''}` : '/matchups'}
+                    className="text-sm text-slate-400 transition hover:text-emerald-400">View Full Schedule →</Link>
                 </div>
                 <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                  {selectedSport === 'NBA' && <div className="col-span-full">
+                    {nbaDate
+                      ? <NBAUpcomingSlate date={nbaDate} selectedGameIds={selectedNBAGameIds}
+                          onSelectionChange={setSelectedNBAGameIds} actionLabel="View selected matchup"
+                          onResearchGame={game => router.push(`/matchups?${new URLSearchParams({
+                            sport: 'nba', date: nbaDate, game: game.id,
+                          }).toString()}`)} />
+                      : <p className="text-sm text-slate-400">Resolving today&apos;s NBA slate date…</p>}
+                  </div>}
                   {selectedSport === 'MLB' && liveGames === null && !liveGamesError ? <p className="text-sm text-slate-400">Loading today&apos;s MLB games…</p> : null}
                   {selectedSport === 'MLB' && liveGamesError ? <p className="text-sm text-slate-400">Data unavailable.</p> : null}
                   {games.map((game) => (
@@ -288,10 +308,15 @@ export default function DashboardPage() {
                     <h2 className="font-semibold text-white">Top Opportunities</h2>
                     <InfoTooltip text="Opportunities ranked by DeepSide's confidence score — a blend of recent hit rate, matchup quality, and market context." />
                   </div>
-                  <Link href="/picks" className="text-sm text-emerald-400 hover:text-emerald-300">View All →</Link>
+                  <Link href={selectedSport === 'NBA' ? `/ai?sport=nba${nbaDate ? `&date=${nbaDate}` : ''}` : '/picks'}
+                    className="text-sm text-emerald-400 hover:text-emerald-300">View All →</Link>
                 </div>
                 <div className="overflow-hidden rounded-2xl border border-white/6 bg-white/3 divide-y divide-white/5">
-                  {data.opportunities.map((opp, i) => {
+                  {selectedSport === 'NBA' ? <div className="p-4 text-sm text-slate-400">
+                    The dashboard has no verified NBA prop feed. Use DeepSide AI to run source-linked research for the verified slate.
+                    <Link href={`/ai?sport=nba${nbaDate ? `&date=${nbaDate}` : ''}`}
+                      className="ml-2 font-semibold text-emerald-300 hover:text-emerald-200">Open NBA research →</Link>
+                  </div> : data.opportunities.map((opp, i) => {
                     const quality = qualityLabel(opp.confidence);
                     return (
                       <div key={opp.id} className="flex flex-col gap-4 p-4 transition hover:bg-white/4 md:flex-row md:items-start">
@@ -367,7 +392,10 @@ export default function DashboardPage() {
                     );
                   })}
                 </div>
-                <Link href="/picks" className="mt-2 block text-sm text-slate-400 hover:text-emerald-400">View All Opportunities →</Link>
+                <Link href={selectedSport === 'NBA' ? `/ai?sport=nba${nbaDate ? `&date=${nbaDate}` : ''}` : '/picks'}
+                  className="mt-2 block text-sm text-slate-400 hover:text-emerald-400">
+                  {selectedSport === 'NBA' ? 'Open NBA Research →' : 'View All Opportunities →'}
+                </Link>
               </section>
 
               {/* Market Movers */}
@@ -421,9 +449,12 @@ export default function DashboardPage() {
                     <svg className="h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} viewBox="0 0 24 24">
                       <path d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                     </svg>
-                    <input className="flex-1 bg-transparent outline-none placeholder:text-slate-600" placeholder="Search MLB players..." value={query} onChange={(e) => setQuery(e.target.value)} />
+                    <input className="flex-1 bg-transparent outline-none placeholder:text-slate-600"
+                      placeholder={selectedSport === 'NBA' ? 'Search NBA players in DeepSide AI...' : 'Search MLB players...'}
+                      value={query} onChange={(e) => setQuery(e.target.value)} />
                   </label>
                   <div className="mt-3 space-y-2">
+                    {selectedSport === 'NBA' && <p className="text-xs text-slate-500">Dashboard player search is not connected to NBA data.</p>}
                     {filteredPlayers.map((player) => (
                       <Link key={player.id} href={getResearchHref({ playerId: player.playerId })} className="flex items-center gap-3 rounded-xl border border-white/5 bg-white/3 px-3 py-2 transition hover:bg-white/7">
                         <PlayerAvatar playerId={player.playerId} playerName={player.name} initials={player.avatar} size={34} />
@@ -437,13 +468,18 @@ export default function DashboardPage() {
                       </Link>
                     ))}
                   </div>
-                  <Link href="/research" className="mt-3 block text-sm text-emerald-400 hover:text-emerald-300">View Research →</Link>
+                  <Link href={selectedSport === 'NBA' ? `/ai?sport=nba${nbaDate ? `&date=${nbaDate}` : ''}` : '/research'}
+                    className="mt-3 block text-sm text-emerald-400 hover:text-emerald-300">
+                    {selectedSport === 'NBA' ? 'Open DeepSide AI →' : 'View Research →'}
+                  </Link>
                 </section>
 
                 <section className="rounded-2xl border border-white/6 bg-white/3 p-4">
                   <h2 className="mb-3 font-semibold text-white">Recent Research</h2>
                   <div className="space-y-2">
-                    {data.recentResearch.map((item) => (
+                    {selectedSport === 'NBA' && data.recentResearch.length === 0
+                      ? <p className="text-xs text-slate-500">No recent NBA research is saved in this dashboard.</p>
+                      : data.recentResearch.map((item) => (
                       <div key={item.id} className="flex items-center gap-3 rounded-xl border border-white/5 bg-white/3 px-3 py-2">
                         <PlayerAvatar playerId={item.playerId} playerName={item.player} size={34} />
                         <div className="min-w-0 flex-1">
@@ -493,7 +529,7 @@ export default function DashboardPage() {
                 </div>
               </section>
 
-              <NewsAlertsPanel context={['Yankees', 'Judge', 'MLB']} />
+              {selectedSport !== 'NBA' && <NewsAlertsPanel context={['Yankees', 'Judge', 'MLB']} />}
 
               <section className="rounded-2xl border border-white/6 bg-white/3 p-4">
                 <div className="mb-3 flex items-center justify-between">
@@ -539,7 +575,7 @@ export default function DashboardPage() {
                 </div>
               </section>
 
-              <section className="rounded-2xl border border-white/6 bg-white/3 p-4">
+              {selectedSport !== 'NBA' && <section className="rounded-2xl border border-white/6 bg-white/3 p-4">
                 <h2 className="mb-3 font-semibold text-white">Daily Edge Summary</h2>
                 <div className="grid grid-cols-2 gap-2">
                   {[
@@ -555,10 +591,10 @@ export default function DashboardPage() {
                     </div>
                   ))}
                 </div>
-              </section>
+              </section>}
 
             </aside>
-            <NewsAlertsPanel className="xl:hidden" context={['Yankees', 'Judge', 'MLB']} />
+            {selectedSport !== 'NBA' && <NewsAlertsPanel className="xl:hidden" context={['Yankees', 'Judge', 'MLB']} />}
           </div>
         </main>
       </div>

@@ -11,6 +11,7 @@ import { validDeepside2GameResearchPrice } from "../../lib/nba/deepside2/gameRes
 import { NBA_TEAM_ABBREVIATIONS } from "../../lib/nba/teamAbbreviations";
 import { DEEPSIDE2_RETAINED_HISTORICAL_RESULT } from "../../lib/nba/deepside2/retainedHistoricalResult";
 import { SavedNBAResearchHistory } from "../../components/NBAPresentationCards";
+import { isValidSlateDate } from "../../lib/dateModel";
 
 const ENDPOINT = "/api/nba/deepside2/research";
 const STORAGE_KEY = "deepside2.nba.research.job";
@@ -101,6 +102,17 @@ const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const JOB_ID = /^[a-f0-9]{64}$/;
 const NBA_SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const NBA_GAME_ID = /^[A-Za-z0-9_-]{1,64}$/;
+export function scopedNBAResearch(search: string):
+  { date: string; gameId: string | null; gameSelectionRequested: boolean } | null {
+  const params = new URLSearchParams(search);
+  const date = params.get("date");
+  if (params.get("sport")?.toLowerCase() !== "nba" || !isValidSlateDate(date)) return null;
+  const requestedGameId = params.get("gameId");
+  return { date, gameId: requestedGameId && NBA_GAME_ID.test(requestedGameId) ? requestedGameId : null,
+    gameSelectionRequested: params.has("gameId") };
+}
+
 function linkedNBAResearch(search: string): { sessionId: string; date: string } | null {
   const params = new URLSearchParams(search);
   const sessionId = params.get("researchSessionId");
@@ -766,16 +778,21 @@ export default function AIPage() {
   const [targetDate, setTargetDate] = useState("");
   const [linkedResults, setLinkedResults] = useState<{ sessionId: string; date: string } | null>(null);
   const [operatorControlsOpen, setOperatorControlsOpen] = useState(false);
+  const [requestedGameId, setRequestedGameId] = useState("");
+  const [hasExplicitGameSelection, setHasExplicitGameSelection] = useState(false);
   const submittingRef = useRef(false);
   const revisionRef = useRef(-1);
 
   useEffect(() => {
+    const requested = typeof window === "undefined" ? null : scopedNBAResearch(window.location.search);
     const restoreRetainedResult = () => {
       const saved: StoredResearch = { version: 1, jobId: DEEPSIDE2_RETAINED_HISTORICAL_RESULT.jobId,
         query: DEEPSIDE2_RETAINED_HISTORICAL_RESULT.query, targetDate: DEEPSIDE2_RETAINED_HISTORICAL_RESULT.targetDate };
       setJobId(saved.jobId);
-      setQuery(saved.query);
-      setTargetDate(DEEPSIDE2_RETAINED_HISTORICAL_RESULT.targetDate);
+      setQuery(requested ? "Best NBA plays today" : saved.query);
+      setTargetDate(requested?.date ?? DEEPSIDE2_RETAINED_HISTORICAL_RESULT.targetDate);
+      setRequestedGameId(requested?.gameId ?? "");
+      setHasExplicitGameSelection(requested?.gameSelectionRequested ?? false);
       try { localStorage.setItem(STORAGE_KEY, JSON.stringify(saved)); }
       catch { setStorageWarning("Browser storage is unavailable. Retained results may not restore after you leave."); }
     };
@@ -786,6 +803,11 @@ export default function AIPage() {
         // eslint-disable-next-line react-hooks/set-state-in-effect
         setJobId(restoredJob);
         localStorage.setItem(STORAGE_KEY, restoredJob);
+        if (requested) {
+          setTargetDate(requested.date);
+          setRequestedGameId(requested.gameId ?? "");
+          setHasExplicitGameSelection(requested.gameSelectionRequested);
+        }
         window.history.replaceState(window.history.state, "", `${window.location.pathname}${window.location.search}`);
         setRestored(true);
         return;
@@ -796,6 +818,11 @@ export default function AIPage() {
         if (JOB_ID.test(saved)) {
           // Keep job IDs written by the earlier local-only page version readable.
           setJobId(saved);
+          if (requested) {
+            setTargetDate(requested.date);
+            setRequestedGameId(requested.gameId ?? "");
+            setHasExplicitGameSelection(requested.gameSelectionRequested);
+          }
           restoredJobFromStorage = true;
         } else {
           let value: unknown;
@@ -807,18 +834,37 @@ export default function AIPage() {
             && (value.targetDate === undefined || typeof value.targetDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.targetDate))) {
             // Browser storage is only available after hydration; restore the search that produced this job.
             setJobId(value.jobId);
-            setQuery(value.query);
-            if (typeof value.targetDate === "string") setTargetDate(value.targetDate);
+            setQuery(requested && value.jobId === DEEPSIDE2_RETAINED_HISTORICAL_RESULT.jobId
+              ? "Best NBA plays today" : value.query);
+            if (requested) {
+              setTargetDate(requested.date);
+              setRequestedGameId(requested.gameId ?? "");
+              setHasExplicitGameSelection(requested.gameSelectionRequested);
+            } else if (typeof value.targetDate === "string") setTargetDate(value.targetDate);
             restoredJobFromStorage = true;
           } else if (value !== undefined) {
             setStorageWarning("Saved research is invalid; showing the retained NBA results instead.");
           }
         }
       }
-      if (!restoredJobFromStorage && !linkedNBAResearch(window.location.search)) restoreRetainedResult();
+      if (!restoredJobFromStorage && !linkedNBAResearch(window.location.search)) {
+        if (requested) {
+          setQuery("Best NBA plays today");
+          setTargetDate(requested.date);
+          setRequestedGameId(requested.gameId ?? "");
+          setHasExplicitGameSelection(requested.gameSelectionRequested);
+        } else restoreRetainedResult();
+      }
     } catch {
       setStorageWarning("Browser storage is unavailable. Retained results may not restore after you leave.");
-      if (!linkedNBAResearch(window.location.search)) restoreRetainedResult();
+      if (!linkedNBAResearch(window.location.search)) {
+        if (requested) {
+          setQuery("Best NBA plays today");
+          setTargetDate(requested.date);
+          setRequestedGameId(requested.gameId ?? "");
+          setHasExplicitGameSelection(requested.gameSelectionRequested);
+        } else restoreRetainedResult();
+      }
     }
     setRestored(true);
   }, []);
@@ -877,8 +923,11 @@ export default function AIPage() {
               query: DEEPSIDE2_RETAINED_HISTORICAL_RESULT.query,
               targetDate: DEEPSIDE2_RETAINED_HISTORICAL_RESULT.targetDate };
             setJobId(saved.jobId);
-            setQuery(saved.query);
-            setTargetDate(DEEPSIDE2_RETAINED_HISTORICAL_RESULT.targetDate);
+            const requested = scopedNBAResearch(window.location.search);
+            setQuery(requested ? "Best NBA plays today" : saved.query);
+            setTargetDate(requested?.date ?? DEEPSIDE2_RETAINED_HISTORICAL_RESULT.targetDate);
+            setRequestedGameId(requested?.gameId ?? "");
+            setHasExplicitGameSelection(requested?.gameSelectionRequested ?? false);
             try { localStorage.setItem(STORAGE_KEY, JSON.stringify(saved)); }
             catch { setStorageWarning("The previous session is unavailable; retained results could not be saved in browser storage."); }
             return;
@@ -990,8 +1039,10 @@ export default function AIPage() {
       : liveResearch?.status === "SOURCE_UNAVAILABLE" ? "Research sources could not be collected; no projections were produced."
         : liveResearch?.status === "NO_ELIGIBLE_GAMES" ? "No eligible upcoming games were found for this date."
           : job?.status === "COMPLETED" ? (job.mode === "LIVE_RESEARCH"
-            ? "Unvalidated research and its limitations are shown below." : "Saved historical results are ready below.")
-            : "The independent worker is processing this durable research job.";
+          ? "Unvalidated research and its limitations are shown below." : "Saved historical results are ready below.")
+            : job?.status === "QUEUED" || job?.status === "RUNNING"
+              ? "The independent worker is processing this durable research job."
+              : "Checking saved research status.";
   const phaseLabel: Record<string, string> = {
     PLANNED: "Queued for live source research", INPUTS_VERIFIED: "Source evidence collected",
     COMPUTED: "Research projections computed", RECONCILED: "Results reconciled",
@@ -1020,8 +1071,8 @@ export default function AIPage() {
 
             <details className="mt-5" onToggle={event => setOperatorControlsOpen(event.currentTarget.open)}>
               <summary className="cursor-pointer text-xs font-semibold text-zinc-400">Private operator authorization</summary>
-              {operatorControlsOpen && <NBAOperatorSession allowEnrollment={false}
-                research={liveResearch ? { date: liveResearch.targetDate, games: liveResearch.games } : undefined} />}
+              {operatorControlsOpen && <NBAOperatorSession allowEnrollment={false} date={targetDate}
+                initialGameId={requestedGameId} hasExplicitGameSelection={hasExplicitGameSelection} />}
             </details>
 
             <form onSubmit={submit} className="mt-7 rounded-2xl border border-emerald-400/20 bg-[#101713] p-4 shadow-[0_12px_60px_rgba(0,0,0,0.2)] sm:p-5">
@@ -1032,6 +1083,11 @@ export default function AIPage() {
               </div>
               <label htmlFor="research-date" className="mt-4 block text-xs font-semibold text-zinc-300">Game date (Eastern Time; leave blank for today)</label>
               <input id="research-date" type="date" value={targetDate} onChange={event => setTargetDate(event.target.value)} className="mt-2 rounded-xl border border-white/10 bg-[#090e0b] px-4 py-2 text-sm text-white outline-none focus:border-emerald-400/60" />
+              {hasExplicitGameSelection && <p className="mt-2 text-xs text-zinc-400">The requested game is passed to the protected single-game acquisition selector. Live research analyzes the verified slate for this date.</p>}
+              {job?.targetDate && targetDate && job.targetDate !== targetDate
+                && <p role="status" className="mt-2 text-xs text-amber-200">
+                  Saved research is for {job.targetDate}; the new research form is set to {targetDate}. The saved result remains separate.
+                </p>}
               <p className="mt-3 text-xs text-zinc-500">Natural-language search · public NBA schedule, roster, game-log and context sources</p>
             </form>
             {process.env.NODE_ENV === "development" && <button type="button" disabled={!restored || !query.trim() || submitting || active}
